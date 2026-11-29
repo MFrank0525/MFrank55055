@@ -1,23 +1,22 @@
 # Auto-listing Requirement Trace
 
-## 2026-11-29 category-source and link-title consolidation correction
+## 2026-11-28 online-standard-product consolidation command
 
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
 | Make `开始沉淀` perform the previously specified workflow | The dedicated Hermes router owns the exact phrase, acknowledges immediately, runs the project consolidation command in the background, and returns the verified summary without an LLM turn | Router integration regression and installed-profile equality check | verified |
 | Recheck non-online products in Doudian before every consolidation | Read all non-empty `选品上架表` records; query every `未上线`/`审核不通过` record under 标品管理 → 平台标品 by exact brand + SPU; inspect only the first result page and classify no exact first-page result as `未上线`; map only verified DOM evidence to the three supported statuses; fail before any consolidation write on login, page, identity, or status ambiguity | Status-rule, first-page-only source contract, and DOM regressions; live read-only run checked all 32 non-online records and found 0 newly online | verified-live |
 | Persist refreshed status before planning consolidation | Finish all platform checks first, update changed Feishu statuses, read each status back, then re-read the entire listing table; create the source identity field only after this gate | Ordering/source-contract regression; live apply rechecked 32 records, changed 28 explicit old rejections to current `未上线`, and promoted 0 to online | verified-live |
-| Consolidate online products into the three real category data sources | Route `已上线` products to the medical-device, OTC, or blue-hat health-food table; use exact `用户认知名 + SPU`; create missing products and only union the five core content fields for existing products; fail closed on duplicate destination identities instead of deleting possibly unique data | Category routing, exact-identity, additive merge, duplicate fail-closed, and post-readback regressions | implemented |
-| Synchronize link-title work from the same online source | `抖店链接修改` contains only `导购短标题` and `标题关键词`; exact trimmed short title updates keywords by union; any non-identical title, even similar, creates a row | Similar-title/new-row regression and duplicate-exact fail-closed regression | implemented |
-| Exclude non-online products from every destination | Both category-source and link-table plans derive from the same refreshed `已上线` records; `未上线` and `审核不通过` never enter either plan | Shared-plan status regression | implemented |
-| Repair the prior wrong destination | Back up and remove only rows carrying the erroneous consolidation marker from `产品信息表`, preserve the two pre-existing rows, then remove the marker field | Guarded cleanup plus readback | implemented |
+| Consolidate online products into the product data source | First-time `已上线` records copy all common text and attachment fields into `产品信息表`; non-online records are not first inserted; post-write readback verifies identity, status, every copied text field, and every attachment token | Live apply created 54 records, updated 2 legacy records, and verified all 56 one-to-one records after write | verified-live |
+| Preserve packaging variants and make retries idempotent | `沉淀来源记录ID` stores the exact selection record identity; existing records update in place, same-name/same-SPU variants remain independent, and uncertain creates reconcile on the next run | Duplicate-variant rule regression and post-write one-to-one readback contract | verified |
+| Keep historical deposition non-destructive | A deposited record that later becomes non-online remains in the source and is updated in place; the command never deletes data-source records | State-transition regression | verified |
 
 ## 2026-11-27 managed Feishu table schema consolidation
 
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
-| Remove obsolete prompt columns from all real data sources | Delete `主图指令`, `正向提示词`, and `反向提示词` from the three category data-source tables | Schema rule regression and post-delete field readback | implemented |
-| Prevent managed schemas from drifting again | Discover the selection table and three category sources by exact unique names; independently require the link table to contain only its two fields | `test-feishu-table-schema-rule.mjs`; `audit:feishu-table-schema` | implemented |
+| Remove obsolete prompt columns from both product tables | Deleted `主图指令`, `正向提示词`, and `反向提示词` from `选品上架表`; `产品信息表` already had zero matching columns | Live post-delete field readback: source table 34 fields, listing table 35 fields, zero obsolete fields | verified-live |
+| Prevent the two table schemas from drifting again | Discover `产品信息表` and `选品上架表` by exact unique names, require every configured product field in both, and reject all three obsolete columns | `test-feishu-table-schema-rule.mjs`; live `audit:feishu-table-schema` | verified-live |
 | Make cleanup explicit and non-replaying | Read-only audit is the default; the separate cleanup mode deletes only exact forbidden field names, never retries DELETE, then reloads both schemas and fails closed | CLI boundary regression and live zero-delete audit after cleanup | verified |
 | Tolerate transient Feishu read failures without making writes uncertain | Tenant-token acquisition and GET requests use bounded backoff; non-idempotent field deletion remains single-attempt | Build, local-auth boundary regression, live DNS-restricted retry followed by approved-network audit | verified-live |
 

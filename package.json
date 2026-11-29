@@ -17,7 +17,6 @@
     "auto-listing:recover-existing-paid-images": "npm run build && node dist/src/cli/recover-existing-paid-image-results.js",
     "auto-listing:migrate-local-vision-runtime": "npm run build && node dist/src/cli/migrate-local-vision-runtime.js",
     "product-data:consolidate": "npm run build && node dist/src/cli/consolidate-product-data.js --apply --text",
-    "product-data:consolidate:resume": "npm run build && node dist/src/cli/consolidate-product-data.js --apply --resume-after-status-check --text",
     "product-data:consolidate:dry": "npm run build && node dist/src/cli/consolidate-product-data.js --dry-run",
     "auto-listing:regenerate-distributed-titles": "npm run build && node dist/src/cli/regenerate-distributed-titles.js",
     "auto-listing:hermes-start": "npm --silent run build && node dist/src/cli/auto-listing-controller.js start-new --text",

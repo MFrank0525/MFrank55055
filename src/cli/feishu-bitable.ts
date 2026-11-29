@@ -2,12 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildFeishuBatchFingerprint } from "../autolist/feishu-batch-rules.js";
 import {
-  auditLinkModificationTableSchema,
   auditManagedProductTableSchemas,
-  CATEGORY_PRODUCT_TABLE_NAMES,
-  LINK_MODIFICATION_FIELD_NAMES,
   OBSOLETE_MAIN_IMAGE_FIELD_NAMES,
-  resolveLinkModificationTable,
   resolveManagedProductTables
 } from "../autolist/feishu-table-schema-rules.js";
 import {
@@ -115,48 +111,31 @@ async function main(): Promise<void> {
   if (args.mode === "schema-audit" || args.mode === "schema-clean") {
     const tables = await listBitableTables(config.appToken, token);
     const managed = resolveManagedProductTables(tables);
-    const linkTable = resolveLinkModificationTable(tables);
-    const schemaTables = [...managed, linkTable];
     let fieldsByTableId = new Map<string, Awaited<ReturnType<typeof listBitableFields>>>();
-    for (const table of schemaTables) {
+    for (const table of managed) {
       fieldsByTableId.set(table.tableId, await listBitableFields({ ...config, tableId: table.tableId, viewId: undefined }, token));
     }
     const deleted: Array<{ tableName: string; fieldName: string }> = [];
     if (args.mode === "schema-clean") {
       for (const table of managed) {
-        if (!(CATEGORY_PRODUCT_TABLE_NAMES as readonly string[]).includes(table.tableName)) continue;
         for (const field of fieldsByTableId.get(table.tableId) || []) {
           if (!OBSOLETE_MAIN_IMAGE_FIELD_NAMES.includes(field.fieldName as typeof OBSOLETE_MAIN_IMAGE_FIELD_NAMES[number])) continue;
           await deleteBitableField(config.appToken, table.tableId, field.fieldId, token);
           deleted.push({ tableName: table.tableName, fieldName: field.fieldName });
         }
       }
-      for (const field of fieldsByTableId.get(linkTable.tableId) || []) {
-        if ((LINK_MODIFICATION_FIELD_NAMES as readonly string[]).includes(field.fieldName)) continue;
-        await deleteBitableField(config.appToken, linkTable.tableId, field.fieldId, token);
-        deleted.push({ tableName: linkTable.tableName, fieldName: field.fieldName });
-      }
       fieldsByTableId = new Map();
-      for (const table of schemaTables) {
+      for (const table of managed) {
         fieldsByTableId.set(table.tableId, await listBitableFields({ ...config, tableId: table.tableId, viewId: undefined }, token));
       }
     }
     const audit = auditManagedProductTableSchemas({
       tables,
       fieldsByTableId,
-      requiredFieldNames: Object.values(config.fieldMap).filter((name) => name && !(OBSOLETE_MAIN_IMAGE_FIELD_NAMES as readonly string[]).includes(name))
+      requiredFieldNames: Object.values(config.fieldMap).filter(Boolean)
     });
-    const linkAudit = auditLinkModificationTableSchema({ tables, fieldsByTableId });
     console.log(JSON.stringify({
       ...audit,
-      ok: audit.ok && linkAudit.ok,
-      linkTable: linkAudit.tables[0] ? {
-        tableName: linkAudit.tables[0].tableName,
-        fieldCount: linkAudit.tables[0].fieldCount,
-        unexpectedFields: linkAudit.tables[0].unexpectedFields.map((field) => field.fieldName),
-        missingRequiredFields: linkAudit.tables[0].missingRequiredFields
-      } : null,
-      errors: [...audit.errors, ...linkAudit.errors],
       deleted,
       tables: audit.tables.map((table) => ({
         tableName: table.tableName,
@@ -165,7 +144,7 @@ async function main(): Promise<void> {
         missingRequiredFields: table.missingRequiredFields
       }))
     }, null, 2));
-    if (!audit.ok || !linkAudit.ok) process.exitCode = 1;
+    if (!audit.ok) process.exitCode = 1;
     return;
   }
   const fields = await listBitableFields(config, token);
