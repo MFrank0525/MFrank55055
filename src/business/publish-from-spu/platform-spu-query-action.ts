@@ -907,6 +907,139 @@ export async function readPlatformSpuQueryCandidates(
   }) as Promise<QueryMatchCandidate[]>;
 }
 
+export interface PlatformSpuStatusInspectionRow {
+  exactBrand: boolean;
+  exactSpu: boolean;
+  rowText: string;
+  publishActionable: boolean;
+}
+
+export async function readPlatformSpuStatusRows(
+  page: Page,
+  normalizedBrand: string,
+  normalizedSpu: string
+): Promise<PlatformSpuStatusInspectionRow[]> {
+  return page.evaluate(({ targetBrand, targetSpu }) => {
+    const normalize = (value: string): string => value.replace(/\s+/g, "").trim().toLowerCase();
+    const normalizeSpu = (value: string): string => normalize(value).replace(/械[住注]准/g, "械注准");
+    return Array.from(document.querySelectorAll("tr"))
+      .map((row) => {
+        const element = row as HTMLElement;
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        if (rect.width <= 0 || rect.height <= 0 || style.display === "none" || style.visibility === "hidden") return null;
+        const cells = Array.from(element.children).filter((child) => child.tagName === "TD") as HTMLElement[];
+        if (!cells.length) return null;
+        const cellTexts = cells.map((cell) => (cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim());
+        const controls = Array.from((cells[cells.length - 1] || element).querySelectorAll("button,a,[role='button']"))
+          .map((control) => control as HTMLElement)
+          .filter((control) => (control.innerText || control.textContent || "").replace(/\s+/g, "").trim() === "发布商品");
+        const actionable = controls.some((control) => {
+          const controlRect = control.getBoundingClientRect();
+          const controlStyle = window.getComputedStyle(control);
+          return controlRect.width > 0 && controlRect.height > 0
+            && controlStyle.display !== "none" && controlStyle.visibility !== "hidden"
+            && !control.hasAttribute("disabled") && control.getAttribute("aria-disabled") !== "true"
+            && !/disabled/i.test(String(control.className || ""));
+        });
+        return {
+          exactBrand: cellTexts.some((text) => normalize(text) === targetBrand),
+          exactSpu: cellTexts.some((text) => normalizeSpu(text) === targetSpu),
+          rowText: (element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 1600),
+          publishActionable: actionable
+        };
+      })
+      .filter(Boolean);
+  }, { targetBrand: normalizedBrand, targetSpu: normalizedSpu }) as Promise<PlatformSpuStatusInspectionRow[]>;
+}
+
+export async function inspectPlatformSpuStatus(
+  runtimeDir: string,
+  request: PlatformSpuQueryRequest
+): Promise<{
+  rows: PlatformSpuStatusInspectionRow[];
+  pageUrl: string;
+  screenshotFile: string;
+  brandIdentity: string;
+}> {
+  const context = await launchPersistentBrowser();
+  try {
+    const normalizedBrand = normalizeMatchText(request.brand);
+    const normalizedSpu = normalizeSpuMatchText(request.spu);
+    const page =
+      context.pages().find((item) => !item.isClosed() && item.url().includes("/ffa/g/spu-record")) ||
+      context.pages().find((item) => !item.isClosed() && !item.url().includes("/ffa/g/create")) ||
+      (await context.newPage());
+    attachSafeDialogHandler(page);
+    await closeCreatePagesExcept(context, [page]);
+    await closeExtraPages(context, [page]);
+    await page.bringToFront();
+    await ensurePlatformSpuQueryPageActive(page, runtimeDir, "standard-product-status-inspection", 45000);
+    await ensurePlatformSpuTabActive(page, runtimeDir);
+    if (!(await isPlatformQueryInputAvailable(page, "brand")) || !(await isPlatformQueryInputAvailable(page, "spu"))) {
+      throw new Error("标品管理查询控件不完整，禁止更新标品状态或继续沉淀。");
+    }
+
+    const brandIdentities = prioritizeVerifiedPlatformBrandIdentity(
+      await reacquireExactPlatformBrandOptionIdentities(page, request.brand),
+      readVerifiedPlatformBrandIdentity(runtimeDir, request)
+    );
+    if (!brandIdentities.length) {
+      throw new Error(`标品管理找不到精确品牌候选：${request.brand}。`);
+    }
+
+    const observedRows: PlatformSpuStatusInspectionRow[] = [];
+    for (const brandIdentity of brandIdentities) {
+      const available = await reacquireExactPlatformBrandOptionIdentities(page, request.brand, brandIdentity);
+      if (!available.includes(brandIdentity)) {
+        throw new Error(`标品管理品牌候选在复检期间发生变化：${request.brand}/${brandIdentity}。`);
+      }
+      const clicked = await clickPlatformBrandDropdownOption(page, request.brand, brandIdentity);
+      await page.waitForTimeout(800);
+      const firstBrandReadback = await readPlatformQueryInputValue(page, "brand");
+      await page.waitForTimeout(400);
+      const secondBrandReadback = await readPlatformQueryInputValue(page, "brand");
+      if (
+        clicked !== brandIdentity ||
+        !isStablePlatformBrandSelection(request.brand, [firstBrandReadback, secondBrandReadback])
+      ) {
+        throw new Error(`标品管理品牌选择未稳定读回：${request.brand}/${brandIdentity}。`);
+      }
+      await setPlatformQueryInputValue(page, "spu", request.spu);
+      await page.waitForTimeout(300);
+      const spuReadback = await readPlatformQueryInputValue(page, "spu");
+      if (!normalizeSpuMatchText(spuReadback).includes(normalizedSpu)) {
+        throw new Error(`标品管理 SPU 输入未精确读回：expected=${request.spu}; actual=${spuReadback || "<empty>"}。`);
+      }
+      await clickPlatformSpuQueryButton(page, runtimeDir);
+
+      const rows = await readPlatformSpuStatusRows(page, normalizedBrand, normalizedSpu);
+      observedRows.push(...rows);
+      const exactRows = observedRows.filter((row) => row.exactBrand && row.exactSpu);
+      if (exactRows.length) {
+        rememberVerifiedPlatformBrandIdentity(runtimeDir, request, brandIdentity);
+        return {
+          rows: exactRows,
+          pageUrl: page.url(),
+          screenshotFile: await savePageScreenshot(page, runtimeDir, `standard-product-status-${Date.now()}.png`),
+          brandIdentity
+        };
+      }
+      await ensurePlatformSpuQueryPageActive(page, runtimeDir, "standard-product-status-next-brand", 45000);
+      await ensurePlatformSpuTabActive(page, runtimeDir);
+    }
+
+    return {
+      rows: [],
+      pageUrl: page.url(),
+      screenshotFile: await savePageScreenshot(page, runtimeDir, `standard-product-status-not-found-${Date.now()}.png`),
+      brandIdentity: ""
+    };
+  } finally {
+    await disconnectAutomationBrowserConnections();
+  }
+}
+
 export async function clickPlatformSpuQueryButton(page: Page, runtimeDir: string): Promise<void> {
   const queryButton = page.locator("button:visible").filter({ hasText: /^\s*\u67E5\u8BE2\s*$/ });
   const visibleCount = await queryButton.count();

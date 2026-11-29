@@ -1,5 +1,16 @@
 # Auto-listing Requirement Trace
 
+## 2026-11-28 online-standard-product consolidation command
+
+| Requirement | Implementation | Verification | Status |
+| --- | --- | --- | --- |
+| Make `开始沉淀` perform the previously specified workflow | The dedicated Hermes router owns the exact phrase, acknowledges immediately, runs the project consolidation command in the background, and returns the verified summary without an LLM turn | Router integration regression and installed-profile equality check | verified |
+| Recheck non-online products in Doudian before every consolidation | Read all non-empty `选品上架表` records; query every `未上线`/`审核不通过` record under 标品管理 → 平台标品 by exact brand + SPU; inspect only the first result page and classify no exact first-page result as `未上线`; map only verified DOM evidence to the three supported statuses; fail before any consolidation write on login, page, identity, or status ambiguity | Status-rule, first-page-only source contract, and DOM regressions; live read-only run checked all 32 non-online records and found 0 newly online | verified-live |
+| Persist refreshed status before planning consolidation | Finish all platform checks first, update changed Feishu statuses, read each status back, then re-read the entire listing table; create the source identity field only after this gate | Ordering/source-contract regression; live apply rechecked 32 records, changed 28 explicit old rejections to current `未上线`, and promoted 0 to online | verified-live |
+| Consolidate online products into the product data source | First-time `已上线` records copy all common text and attachment fields into `产品信息表`; non-online records are not first inserted; post-write readback verifies identity, status, every copied text field, and every attachment token | Live apply created 54 records, updated 2 legacy records, and verified all 56 one-to-one records after write | verified-live |
+| Preserve packaging variants and make retries idempotent | `沉淀来源记录ID` stores the exact selection record identity; existing records update in place, same-name/same-SPU variants remain independent, and uncertain creates reconcile on the next run | Duplicate-variant rule regression and post-write one-to-one readback contract | verified |
+| Keep historical deposition non-destructive | A deposited record that later becomes non-online remains in the source and is updated in place; the command never deletes data-source records | State-transition regression | verified |
+
 ## 2026-11-27 managed Feishu table schema consolidation
 
 | Requirement | Implementation | Verification | Status |

@@ -86,6 +86,14 @@ async def verify_start_is_handled_without_gateway_or_llm_dispatch() -> None:
     plugin.module._ORIGIN_PATH = Path(tempfile.gettempdir()) / (
         "hermes-auto-listing-router-test-origin.json"
     )
+    consolidation_calls: list[str] = []
+
+    async def fake_consolidation() -> str:
+        consolidation_calls.append("consolidate")
+        await asyncio.sleep(0)
+        return "沉淀完成：检查 3 条有效选品，已上线 2 条，新增 1 条，更新 1 条，无变化 0 条。"
+
+    plugin.module._run_product_data_consolidation = fake_consolidation
 
     gateway = FakeGateway()
     for index, (alias, expected_action) in enumerate(plugin.module._CONTROL_ROUTES.items()):
@@ -111,14 +119,19 @@ async def verify_start_is_handled_without_gateway_or_llm_dispatch() -> None:
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         await asyncio.sleep(0.01)
-        assert gateway.actions[-1] == expected_action
+        if expected_action == "consolidate":
+            assert consolidation_calls[-1] == "consolidate"
+        else:
+            assert gateway.actions[-1] == expected_action
         assert len(gateway.adapter.messages) > messages_before
         reply = gateway.adapter.messages[messages_before]
         assert reply["reply_to"] == event.message_id
-        if expected_action in {"start", "continue"}:
+        if expected_action in {"start", "continue", "consolidate"}:
             assert "已接收" in str(reply["content"])
         else:
             assert reply["content"] == f"finished:{expected_action}"
+        if expected_action == "consolidate":
+            assert gateway.adapter.messages[messages_before + 1]["content"].startswith("沉淀完成：")
 
     plugin.module._CONTROL_REPLY_TIMEOUT_SECONDS = 0.05
     gateway = FakeGateway()

@@ -27,6 +27,8 @@ interface SearchRecordsData {
   page_token?: string;
 }
 
+interface ListRecordsData extends SearchRecordsData {}
+
 interface ListTablesData {
   items?: Array<{
     table_id?: string;
@@ -255,4 +257,75 @@ export async function searchBitableRecords(
   } while (pageToken);
 
   return records;
+}
+
+export async function listBitableRecords(
+  appToken: string,
+  tableId: string,
+  token: string
+): Promise<FeishuBitableRecord[]> {
+  const records: FeishuBitableRecord[] = [];
+  let pageToken = "";
+  do {
+    const query = new URLSearchParams({ page_size: "500" });
+    if (pageToken) query.set("page_token", pageToken);
+    const data = await requestFeishu<ListRecordsData>(
+      token,
+      `/bitable/v1/apps/${encodePath(appToken)}/tables/${encodePath(tableId)}/records?${query.toString()}`
+    );
+    for (const item of data.items || []) {
+      records.push({ recordId: item.record_id || "", fields: item.fields || {}, raw: item });
+    }
+    pageToken = data.has_more ? data.page_token || "" : "";
+  } while (pageToken);
+  return records;
+}
+
+export async function createBitableField(input: {
+  appToken: string;
+  tableId: string;
+  token: string;
+  fieldName: string;
+  type: number;
+}): Promise<FeishuBitableField> {
+  const data = await requestFeishu<{ field?: { field_id?: string; field_name?: string; type?: number } }>(
+    input.token,
+    `/bitable/v1/apps/${encodePath(input.appToken)}/tables/${encodePath(input.tableId)}/fields`,
+    { method: "POST", body: JSON.stringify({ field_name: input.fieldName, type: input.type }) }
+  );
+  const field = data.field;
+  if (!field?.field_id || field.field_name !== input.fieldName) {
+    throw new Error(`Feishu field creation did not return the expected field: ${input.fieldName}.`);
+  }
+  return { fieldId: field.field_id, fieldName: field.field_name, type: field.type, raw: field };
+}
+
+export async function createBitableRecord(input: {
+  appToken: string;
+  tableId: string;
+  token: string;
+  fields: Record<string, unknown>;
+}): Promise<FeishuBitableRecord> {
+  const data = await requestFeishu<{ record?: { record_id?: string; fields?: Record<string, unknown> } }>(
+    input.token,
+    `/bitable/v1/apps/${encodePath(input.appToken)}/tables/${encodePath(input.tableId)}/records`,
+    { method: "POST", body: JSON.stringify({ fields: input.fields }) }
+  );
+  const record = data.record;
+  if (!record?.record_id) throw new Error("Feishu record creation did not return record_id.");
+  return { recordId: record.record_id, fields: record.fields || {}, raw: record };
+}
+
+export async function updateBitableRecord(input: {
+  appToken: string;
+  tableId: string;
+  recordId: string;
+  token: string;
+  fields: Record<string, unknown>;
+}): Promise<void> {
+  await requestFeishu<{ record?: unknown }>(
+    input.token,
+    `/bitable/v1/apps/${encodePath(input.appToken)}/tables/${encodePath(input.tableId)}/records/${encodePath(input.recordId)}`,
+    { method: "PUT", body: JSON.stringify({ fields: input.fields }) }
+  );
 }
