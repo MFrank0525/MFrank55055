@@ -329,3 +329,16 @@ export async function updateBitableRecord(input: {
     { method: "PUT", body: JSON.stringify({ fields: input.fields }) }
   );
 }
+
+export async function deleteBitableRecord(input: {
+  appToken: string;
+  tableId: string;
+  recordId: string;
+  token: string;
+}): Promise<void> {
+  await requestFeishu<Record<string, never>>(
+    input.token,
+    `/bitable/v1/apps/${encodePath(input.appToken)}/tables/${encodePath(input.tableId)}/records/${encodePath(input.recordId)}`,
+    { method: "DELETE" }
+  );
+}
