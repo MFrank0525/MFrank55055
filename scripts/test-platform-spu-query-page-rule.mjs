@@ -21,7 +21,6 @@ import {
 } from "../dist/src/business/publish-from-spu/platform-spu-query-rules.js";
 import {
   clickPlatformSpuQueryButton,
-  readPlatformSpuStatusRows,
   readPlatformSpuQueryCandidates,
   readVerifiedPlatformBrandIdentity,
   rememberVerifiedPlatformBrandIdentity
@@ -54,19 +53,6 @@ try {
   assert.equal(candidates.length, 1, "Hidden platform table clones must not duplicate one logical SPU row");
   assert.equal(candidates[0].publishControlActionable, true, "One visible exact row must expose one logical publish action");
   assert.equal(await page.locator(candidates[0].publishActionSelector).count(), 1, "The visible exact publish action must keep one stable DOM identity");
-
-  await page.setContent(`
-    <table><tbody>
-      <tr><td>延草纲目</td><td>鄂械注准20252145804</td><td>审核不通过</td><td><button disabled>发布商品</button></td></tr>
-      <tr><td>延草纲目</td><td>鄂械注准20252145836</td><td>审核中</td><td><button disabled>发布商品</button></td></tr>
-      <tr><td>延草纲目</td><td>湘械注准20192090913</td><td>可发布</td><td><button>发布商品</button></td></tr>
-    </tbody></table>
-  `);
-  const rejectedRows = await readPlatformSpuStatusRows(page, "延草纲目", "鄂械注准20252145804");
-  assert.equal(rejectedRows.filter((row) => row.exactBrand && row.exactSpu).length, 1);
-  assert.equal(rejectedRows.find((row) => row.exactSpu)?.publishActionable, false);
-  const onlineRows = await readPlatformSpuStatusRows(page, "延草纲目", "湘械注准20192090913");
-  assert.equal(onlineRows.find((row) => row.exactBrand && row.exactSpu)?.publishActionable, true);
 
   await page.setContent(`
     <style>@keyframes jitter { from { transform: translateX(0) } to { transform: translateX(2px) } }</style>

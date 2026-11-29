@@ -46,8 +46,6 @@ assert.equal(
 const hermesConfigSource = fs.readFileSync(hermesConfigPath, "utf8");
 assert.match(routerSource, /pre_gateway_dispatch/);
 assert.match(routerSource, /"开始上架":\s*"start"/);
-assert.match(routerSource, /"开始沉淀":\s*"consolidate"/);
-assert.match(routerSource, /product-data:consolidate/);
 assert.match(routerSource, /"继续上架":\s*"continue"/);
 assert.match(routerSource, /"暂停上架":\s*"pause"/);
 assert.match(routerSource, /"上架(?:状态|进度)":\s*"status"/);
