@@ -14,6 +14,13 @@
 - 所有候选任务均越界时，在调用本地模型前明确失败关闭，不再浪费三次纠错。
 - 场景规划器版本从 v8 升至 v9，旧语义产物不得静默复用。
 
+## 续跑暴露的第二层上下文假阳性
+
+v9 续跑已消除“术后”锚点，但三轮模型输出分别修复了多地点、手持商品后，最后一轮写出
+“商品放置于背包侧袋，处于随时可取用的位置”。该句没有发生取用动作，只表达商品位置，却被裸词
+`取用` 误判为包装操作。程序现只把完整位置短语规范为“位于身旁”，真实的“人物从背包取用商品”
+仍失败关闭；不增加模型重试次数。场景规划器因此继续升级至 v10。
+
 ## 需求追踪
 
 | 要求 | 实现位置 | 验证 | 状态 |
@@ -21,6 +28,7 @@
 | 越界副标题不得进入用户任务锚点 | `src/autolist/qwen-scene-planner.ts` | 当前防晒文案回归 | verified |
 | 无安全锚点时调用模型前失败 | `buildLocalQwenScenePlannerPrompt` | 全越界文案回归 | verified |
 | 保持视觉边界失败关闭 | `validateLocalQwenSceneRecords` | 既有医院、术后等规则回归 | verified |
-| 禁止旧语义产物复用 | planner version v9 | 构建、场景产物规则 | verified |
+| 禁止旧语义产物复用 | planner version v10 | 构建、场景产物规则 | verified |
 | 真实本地模型可生成安全场景 | 当前飞书第二商品 | `qwen3.6:35b-a3b` 生成 5/5 场景 | verified |
+| 位置短语不误判为取用动作 | `normalizeSceneField` | 位置短语通过、真实取用动作失败的成对回归 | verified |
 | 锁定批次原地继续 | controller continue | 提交推送后从第 2/3 商品续跑 | implemented-unverified |

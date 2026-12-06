@@ -15,7 +15,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v9";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v10";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -166,7 +166,11 @@ function ensureTaskDir(runtimeDir: string, taskId: string): string {
 }
 
 function normalizeSceneField(value: unknown, label: string): string {
-  const text = String(value || "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  const text = String(value || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/处于随时可取用的位置/gu, "位于身旁")
+    .trim();
   if (text.length < 4 || text.length > 80) {
     throw new Error(`Local Qwen scene field ${label} must contain 4-80 characters.`);
   }
