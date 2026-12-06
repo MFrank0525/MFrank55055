@@ -11,12 +11,11 @@ import {
   SCENE_LOCATION_CONCEPTS,
   classifySceneLocationConcepts,
   isSceneLocationConcept,
-  requireSingleSceneLocationConcept,
   type SceneLocationConcept
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v11";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v12";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -180,13 +179,17 @@ function ensureTaskDir(runtimeDir: string, taskId: string): string {
   return taskDir;
 }
 
-function normalizeSceneField(value: unknown, label: string): string {
-  const text = String(value || "")
+function normalizeSceneText(value: unknown): string {
+  return String(value || "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .replace(/或[^，。；]+/gu, "")
     .replace(/处于随时可取用的位置/gu, "位于身旁")
     .trim();
+}
+
+function normalizeSceneField(value: unknown, label: string): string {
+  const text = normalizeSceneText(value);
   if (text.length < 4 || text.length > 80) {
     throw new Error(`Local Qwen scene field ${label} must contain 4-80 characters.`);
   }
@@ -201,6 +204,18 @@ function normalizeSceneField(value: unknown, label: string): string {
     throw new Error(`Local Qwen scene field ${label} guessed a product-holding action.`);
   }
   return text;
+}
+
+function normalizeInteractionField(value: unknown, label: string, locationConcept: SceneLocationConcept): string {
+  const text = normalizeSceneText(value);
+  if (/(?:手持(?:当前)?(?:商品|产品|包装)|(?:商品|产品|包装).{0,8}握在手中)/u.test(text)) {
+    const forbidden = FORBIDDEN_SCENE_TERMS.find((term) => text.includes(term));
+    if (forbidden) {
+      throw new Error(`Local Qwen scene field ${label} crossed a visual boundary: ${forbidden}.`);
+    }
+    return `人物自然处于${SCENE_LOCATION_CANONICAL_CUES[locationConcept]}，商品位于身旁`;
+  }
+  return normalizeSceneField(text, label);
 }
 
 export function buildLocalQwenScenePlannerPrompt(input: {
@@ -260,7 +275,7 @@ export function validateLocalQwenSceneRecords(
       consumerMoment: normalizeSceneField(item.consumerMoment, `${index + 1}.consumerMoment`),
       environment: normalizeSceneField(item.environment, `${index + 1}.environment`),
       mood: normalizeSceneField(item.mood, `${index + 1}.mood`),
-      interaction: normalizeSceneField(item.interaction, `${index + 1}.interaction`)
+      interaction: normalizeInteractionField(item.interaction, `${index + 1}.interaction`, item.locationConcept)
     };
   });
   const disallowedExactNeeds = new Set(
@@ -285,11 +300,21 @@ export function validateLocalQwenSceneRecords(
   const usedLocationGroups = new Map<SceneLocationConcept, number>();
   normalized.forEach((scene, index) => {
     let sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
-    if (classifySceneLocationConcepts(sceneText).length === 0) {
+    let locationConcepts = classifySceneLocationConcepts(sceneText);
+    if (locationConcepts.length === 0) {
       scene.environment = `${scene.environment}，${SCENE_LOCATION_CANONICAL_CUES[scene.locationConcept]}`;
       sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
+      locationConcepts = classifySceneLocationConcepts(sceneText);
     }
-    const locationConcept = requireSingleSceneLocationConcept(sceneText, `Local Qwen scene ${index + 1}`);
+    if (scene.locationConcept === "vehicle" && locationConcepts.includes("vehicle")) {
+      locationConcepts = locationConcepts.filter((concept) => concept !== "city-street");
+    }
+    if (locationConcepts.length !== 1) {
+      throw new Error(
+        `Local Qwen scene ${index + 1} must use exactly one concrete location concept, got ${locationConcepts.join(",") || "none"}.`
+      );
+    }
+    const locationConcept = locationConcepts[0];
     if (locationConcept !== scene.locationConcept) {
       throw new Error(
         `Local Qwen scene ${index + 1} locationConcept ${scene.locationConcept} does not match described ${locationConcept}.`

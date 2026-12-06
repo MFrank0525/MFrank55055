@@ -104,6 +104,10 @@ const availabilityPhraseRecords = validateLocalQwenSceneRecords({ scenes: record
   index === 3 ? { ...item, interaction: "商品放置于背包侧袋，处于随时可取用的位置" } : item
 ) });
 assert.equal(availabilityPhraseRecords[3].interaction, "商品放置于背包侧袋，位于身旁");
+const presentationActionRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 3 ? { ...item, interaction: "用户手持产品置于身前，身体自然站立" } : item
+) });
+assert.equal(presentationActionRecords[3].interaction, "人物自然处于商场，商品位于身旁");
 assert.throws(
   () => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
     index === 3 ? { ...item, interaction: "人物从背包取用商品" } : item
@@ -148,6 +152,28 @@ assert.throws(
     index === 0 ? { ...item, interaction: "人物坐在露天咖啡座桌边" } : item
   ) }),
   /got city-street,cafe-patio/
+);
+const nestedVehicleLocationRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 0 ? {
+    ...item,
+    locationConcept: "vehicle",
+    consumerMoment: "白天驾车行驶在城市道路上",
+    environment: "汽车内部，窗外可见城市道路景观",
+    interaction: "商品放置在中央扶手箱旁"
+  } : item
+) });
+assert.equal(nestedVehicleLocationRecords[0].locationConcept, "vehicle");
+assert.throws(
+  () => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+    index === 0 ? {
+      ...item,
+      locationConcept: "vehicle",
+      consumerMoment: "白天驾车行驶",
+      environment: "汽车内部",
+      interaction: "人物坐在露天咖啡座旁的汽车内"
+    } : item
+  ) }),
+  /got vehicle,cafe-patio/
 );
 assert.doesNotThrow(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, interaction: "人物自然站立或轻触面部" } : item) }));
 assert.doesNotThrow(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
