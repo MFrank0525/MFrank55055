@@ -15,7 +15,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v8";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v9";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -116,7 +116,9 @@ function derivePrimaryNeedAnchors(approvedCopy: string): string[] {
       ? `围绕${subject}相关的${bodySite}进行日常护理`
       : `围绕${subject}相关需求进行日常护理`;
   });
-  return taskAnchors.filter((value, index) => taskAnchors.indexOf(value) === index);
+  return taskAnchors
+    .filter((value) => !FORBIDDEN_SCENE_TERMS.some((term) => value.includes(term)))
+    .filter((value, index, values) => values.indexOf(value) === index);
 }
 
 const FORBIDDEN_SCENE_TERMS = [
@@ -193,6 +195,9 @@ export function buildLocalQwenScenePlannerPrompt(input: {
     throw new Error("Local Qwen scene planning requires approved Feishu copy and a current product name.");
   }
   const primaryNeedAnchors = derivePrimaryNeedAnchors(approvedCopy);
+  if (primaryNeedAnchors.length === 0) {
+    throw new Error("Local Qwen scene planning could not derive a visual-boundary-safe primary user task from approved Feishu copy.");
+  }
   const primaryNeedAnchor = primaryNeedAnchors.join("；");
   return [
     `【本地场景规划契约 ${LOCAL_QWEN_SCENE_PLANNER_VERSION}】`,

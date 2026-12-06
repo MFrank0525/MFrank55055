@@ -41,6 +41,19 @@ const credentialHeavyPrompt = buildLocalQwenScenePlannerPrompt({
 });
 assert.match(credentialHeavyPrompt, /主要用户任务锚点（不可被核心卖点替换）：防晒；面部防晒/);
 assert.doesNotMatch(credentialHeavyPrompt, /主要用户任务锚点（不可被核心卖点替换）：[^\n]*(?:医用|无菌|械字号)/);
+const visualBoundarySubtitlePrompt = buildLocalQwenScenePlannerPrompt({
+  sellingPointText: "突出放大的有设计感的艺术字：延草纲目 械字号防晒，尺寸略小一些的有设计感的艺术字：果酸换肤术后专用，官方正品，50g/支，医用无菌型，核心成分是重组胶原蛋白和海藻糖，面部II度晒伤护理，为面部护理研发，图示产品的使用步骤，突出产品使用部位。",
+  userCognitionName: "YCGM医用面部无菌防晒"
+});
+assert.match(visualBoundarySubtitlePrompt, /主要用户任务锚点（不可被核心卖点替换）：防晒\n/);
+assert.doesNotMatch(visualBoundarySubtitlePrompt, /主要用户任务锚点（不可被核心卖点替换）：[^\n]*术后/);
+assert.throws(
+  () => buildLocalQwenScenePlannerPrompt({
+    sellingPointText: "突出放大的有设计感的艺术字：术后护理，尺寸略小一些的有设计感的艺术字：医院治疗，官方正品，卖点一，卖点二，卖点三，卖点四，卖点五，图示产品的使用步骤，突出产品使用部位。",
+    userCognitionName: "测试商品"
+  }),
+  /could not derive a visual-boundary-safe primary user task/
+);
 const productNameOnlyPrompt = buildLocalQwenScenePlannerPrompt({
   sellingPointText: "突出放大的有设计感的艺术字：延草纲目医用痛风凝胶，尺寸略小一些的有设计感的艺术字：延草纲目痛风远红外凝胶，官方正品，第二类医疗器械产品，辅助治疗痛风性骨关节炎，远红外理疗技术，20g/支，手指脚趾关节，图示产品的使用步骤，突出产品使用部位。",
   userCognitionName: "YCGM痛风凝胶",
