@@ -29,7 +29,7 @@ const SCENE_LOCATION_GROUPS: ReadonlyArray<{
   { name: "home-care", pattern: /\bhome-care\b|居家|家中|客厅|沙发|浴室|洗漱台|梳妆台|卧室|床头柜/u },
   { name: "retail", pattern: /\bretail\b|商场|专柜|货架|购物平台/u },
   { name: "cafe-patio", pattern: /\bcafe-patio\b|咖啡座|咖啡馆|露台|阳台|庭院/u },
-  { name: "kitchen-dining", pattern: /\bkitchen-dining\b|厨房|餐桌|餐厅/u },
+  { name: "kitchen-dining", pattern: /\bkitchen-dining\b|厨房|(?<!野)餐桌|餐厅/u },
   { name: "travel-transit", pattern: /\btravel-transit\b|机场|车站|酒店|高铁|列车|火车|动车|旅途|车厢|长途汽车/u }
 ];
 

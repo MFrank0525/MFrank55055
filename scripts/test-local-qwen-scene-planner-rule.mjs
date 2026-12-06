@@ -51,6 +51,11 @@ assert.doesNotMatch(productNameOnlyPrompt, /主要用户任务锚点（不可被
 assert.match(productNameOnlyPrompt, /不得退回商品名、主标题或副标题/);
 assert.deepEqual(classifySceneLocationConcepts("温馨明亮的客厅沙发旁"), ["home-care"]);
 assert.deepEqual(classifySceneLocationConcepts("明亮整洁的高铁车厢内部"), ["travel-transit"]);
+assert.deepEqual(
+  classifySceneLocationConcepts("户外公园露营休息时，帐篷旁有野餐桌面"),
+  ["park-camping"]
+);
+assert.deepEqual(classifySceneLocationConcepts("家中厨房餐桌旁"), ["home-care", "kitchen-dining"]);
 const plannerSource = fs.readFileSync("src/autolist/qwen-scene-planner.ts", "utf8");
 assert.doesNotMatch(
   plannerSource.replaceAll("http://127.0.0.1:11434", ""),

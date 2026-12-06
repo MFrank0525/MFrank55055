@@ -27,6 +27,7 @@
 2. 请求使用 Ollama `/api/generate`、`stream=false`、`think=false` 和固定 JSON schema。
 3. 返回值必须恰好包含 5 个对象；每个对象只有 `locationConcept`、`userNeed`、`consumerMoment`、`environment`、`mood`、`interaction` 六个字段。`locationConcept` 只能来自程序固定枚举，结构或内容越界时本地最多纠错重试三次，仍不合格则失败关闭。
 4. 五个场景的地点类别、消费者时刻、环境和互动方式必须各不相同；中文地点必须与 `locationConcept` 精确归一到同一类别，沙滩、海边和海滩统一视为 `beach`。
+   `野餐桌` 属于公园露营道具，不得因包含“餐桌”子串被误判为第二个 `kitchen-dining` 地点。
 5. 五个 `userNeed` 必须服务同一个核心用户任务；核心卖点只能作为选择理由，不能被机械拆成五种用途。产品特征、成分、技术、器械等级、无菌或官方正品不得冒充用户需求。
 6. 出现医院医生、症状伤口、治疗结果、前后对比、未批准人群、其他商品、促销信息、抽象功效外推或新增可读文字时整组失败，不进入付费生图。
 
