@@ -21,6 +21,13 @@ v9 续跑已消除“术后”锚点，但三轮模型输出分别修复了多�
 `取用` 误判为包装操作。程序现只把完整位置短语规范为“位于身旁”，真实的“人物从背包取用商品”
 仍失败关闭；不增加模型重试次数。场景规划器因此继续升级至 v10。
 
+## 续跑暴露的第三层拒绝采样缺陷
+
+v10 续跑的三轮输出分别出现“城市语义但无分类关键词”和“手提包旁或咖啡馆外桌面”的二选一。
+模型已经给出受 JSON schema 约束的 `locationConcept`，校验器却只靠中文裸词重新猜地点，导致确定的枚举
+信息没有参与收敛；三轮整组重生成因此会修好一项又产生另一项。v11 对二选一只保留第一种可拍关系，
+文本完全无地点词时按已校验枚举补入规范地点词；明确的非备选多地点仍失败关闭。该修复不增加模型调用。
+
 ## 需求追踪
 
 | 要求 | 实现位置 | 验证 | 状态 |
@@ -28,7 +35,8 @@ v9 续跑已消除“术后”锚点，但三轮模型输出分别修复了多�
 | 越界副标题不得进入用户任务锚点 | `src/autolist/qwen-scene-planner.ts` | 当前防晒文案回归 | verified |
 | 无安全锚点时调用模型前失败 | `buildLocalQwenScenePlannerPrompt` | 全越界文案回归 | verified |
 | 保持视觉边界失败关闭 | `validateLocalQwenSceneRecords` | 既有医院、术后等规则回归 | verified |
-| 禁止旧语义产物复用 | planner version v10 | 构建、场景产物规则 | verified |
+| 禁止旧语义产物复用 | planner version v11 | 构建、场景产物规则 | verified |
 | 真实本地模型可生成安全场景 | 当前飞书第二商品 | `qwen3.6:35b-a3b` 生成 5/5 场景 | verified |
 | 位置短语不误判为取用动作 | `normalizeSceneField` | 位置短语通过、真实取用动作失败的成对回归 | verified |
+| 结构化地点枚举参与确定性收敛 | `validateLocalQwenSceneRecords` | 无关键词补全、二选一收敛、真实多地点失败三类回归 | verified |
 | 锁定批次原地继续 | controller continue | 提交推送后从第 2/3 商品续跑 | implemented-unverified |

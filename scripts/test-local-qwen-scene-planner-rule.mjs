@@ -122,8 +122,33 @@ assert.throws(
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, environment: "户外海边", interaction: "商品放在浴室洗漱台" } : item) }), /outdoor environment with an indoor interaction/);
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, locationConcept: "beach", environment: "海边沙滩" } : index === 1 ? { ...item, locationConcept: "beach", consumerMoment: "午后海滩休息", environment: "海滩日光下", interaction: "商品与海边休息需求形成自然关系" } : item) }), /repeat the same beach location concept/);
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, environment: "城市商业街区" } : index === 1 ? { ...item, locationConcept: "city-street", consumerMoment: "午后街边休息", environment: "办公楼外人行道", interaction: "商品与城市出行需求形成自然关系" } : item) }), /repeat the same city-street location concept/);
-assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, environment: "明亮的户外空间" } : item) }), /exactly one concrete location concept/);
-assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, environment: "公园草坪或露天广场" } : item) }), /exactly one concrete location concept/);
+const genericLocationFallbackRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 0 ? { ...item, environment: "明亮的户外空间" } : item
+) });
+assert.equal(genericLocationFallbackRecords[0].environment, "明亮的户外空间，城市街道");
+const locationAlternativeRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 0 ? { ...item, locationConcept: "mountain", environment: "山林步道或露天广场" } : item
+) });
+assert.equal(locationAlternativeRecords[0].environment, "山林步道");
+const declaredLocationFallbackRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 0 ? {
+    ...item,
+    consumerMoment: "上午通勤高峰时段",
+    environment: "高楼玻璃幕墙反射明亮日光",
+    interaction: "人物站在斑马线旁等待通行"
+  } : item
+) });
+assert.match(declaredLocationFallbackRecords[0].environment, /城市街道/);
+const firstAlternativeRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+  index === 0 ? { ...item, interaction: "商品放在手提包旁或露天咖啡座桌面上" } : item
+) });
+assert.equal(firstAlternativeRecords[0].interaction, "商品放在手提包旁");
+assert.throws(
+  () => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
+    index === 0 ? { ...item, interaction: "人物坐在露天咖啡座桌边" } : item
+  ) }),
+  /got city-street,cafe-patio/
+);
 assert.doesNotThrow(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, interaction: "人物自然站立或轻触面部" } : item) }));
 assert.doesNotThrow(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
   index === 0 ? { ...item, locationConcept: "park-camping", environment: "城市公园草坪" }

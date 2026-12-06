@@ -9,13 +9,14 @@ import { getProductCategoryPlan } from "./product-category.js";
 import { requireLocalOllamaHost } from "./local-ollama-rules.js";
 import {
   SCENE_LOCATION_CONCEPTS,
+  classifySceneLocationConcepts,
   isSceneLocationConcept,
   requireSingleSceneLocationConcept,
   type SceneLocationConcept
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v10";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v11";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -71,6 +72,20 @@ interface QwenSceneValidationOptions {
 
 const OUTDOOR_SCENE_PATTERN = /户外|沙滩|海边|海滩|登山|山林|山顶|公园|草坪|露营|野餐|露天|运动场|网球场|跑步道/u;
 const INDOOR_SCENE_PATTERN = /室内|居家|家中|客厅|沙发|浴室|洗漱台|梳妆台|卧室|床头柜|办公室|工位|书房/u;
+const SCENE_LOCATION_CANONICAL_CUES: Record<SceneLocationConcept, string> = {
+  beach: "海滩",
+  mountain: "山林步道",
+  "city-street": "城市街道",
+  vehicle: "汽车内部",
+  "park-camping": "公园草坪",
+  sports: "运动场",
+  office: "办公室",
+  "home-care": "卧室",
+  retail: "商场",
+  "cafe-patio": "露天咖啡座",
+  "kitchen-dining": "厨房",
+  "travel-transit": "高铁车厢"
+};
 
 function normalizeNeedComparison(value: string): string {
   return value.replace(/[\s，。；：、,.!！?？“”‘’"']/gu, "").toLowerCase();
@@ -169,6 +184,7 @@ function normalizeSceneField(value: unknown, label: string): string {
   const text = String(value || "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
+    .replace(/或[^，。；]+/gu, "")
     .replace(/处于随时可取用的位置/gu, "位于身旁")
     .trim();
   if (text.length < 4 || text.length > 80) {
@@ -268,7 +284,11 @@ export function validateLocalQwenSceneRecords(
   }
   const usedLocationGroups = new Map<SceneLocationConcept, number>();
   normalized.forEach((scene, index) => {
-    const sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
+    let sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
+    if (classifySceneLocationConcepts(sceneText).length === 0) {
+      scene.environment = `${scene.environment}，${SCENE_LOCATION_CANONICAL_CUES[scene.locationConcept]}`;
+      sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
+    }
     const locationConcept = requireSingleSceneLocationConcept(sceneText, `Local Qwen scene ${index + 1}`);
     if (locationConcept !== scene.locationConcept) {
       throw new Error(
