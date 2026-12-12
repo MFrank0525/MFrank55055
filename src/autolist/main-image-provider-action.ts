@@ -52,6 +52,7 @@ import {
 import { prepareVideosBase64ReferenceImage } from "./videos-base64-reference.js";
 import { archiveRejectedMainImageCollage, assertMainImageIsSinglePoster, isMainImageCollageRejectionReason, MAIN_IMAGE_COLLAGE_REJECTION_CODE, MAIN_IMAGE_COLLAGE_RETRY_EXHAUSTED_CODE, MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT, resolveMainImageCollageRetry } from "./main-image-collage-action.js";
 import { recoverRejectedCollageFalsePositive } from "./main-image-collage-recovery-action.js";
+import { generateProductImagesWithAssetGateway } from "./asset-gateway-client.js";
 import {
   buildMainImageVariablePrompt,
   MAIN_IMAGE_SQUARE_PROMPT_CONTRACT
@@ -652,6 +653,23 @@ export async function generateWithOpenAiCompatibleProvider(options: {
   onProgress?: (message: string) => void;
 }): Promise<Array<{ file: string; submitId: string }>> {
   fs.mkdirSync(options.downloadDir, { recursive: true });
+
+  const rawProviderConfig = JSON.parse(fs.readFileSync(path.resolve(options.configFile), "utf8")) as { provider?: unknown };
+  if (rawProviderConfig.provider === "asset-gateway") {
+    const requestedImageIndexes = options.requestedImageIndexes || Array.from(
+      { length: Math.max(1, options.expectedImageCount || 1) },
+      (_, index) => index + 1
+    );
+    return generateProductImagesWithAssetGateway({
+      configFile: options.configFile,
+      promptText: options.promptText,
+      promptTextByImageIndex: options.promptTextByImageIndex,
+      sourceImagePath: options.sourceImagePath,
+      downloadDir: options.downloadDir,
+      requestedImageIndexes,
+      onProgress: options.onProgress
+    });
+  }
 
   const config = readOpenAiCompatibleImageConfig(options.configFile);
   const mode = resolveOpenAiCompatibleImageMode(config.mode, config.apiUrl);

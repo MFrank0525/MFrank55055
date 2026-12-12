@@ -76,7 +76,7 @@ function loadRunState(stateFile: string): AutoListingRunState {
 
 function printExternalCostSummary(job: AutoListingJobFile): void {
   const simulateOnly = job.input?.simulateOnly !== false;
-  const provider = job.input?.imageGenerationProvider || "openai-compatible";
+  const provider = job.input?.imageGenerationProvider || "asset-gateway";
   console.log(
     JSON.stringify(
       {

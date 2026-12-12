@@ -3,6 +3,7 @@ import path from "node:path";
 import { assertNoGptPlusWebUrl } from "../utils/gpt-plus-guard.js";
 import { resolveOpenAiCompatibleImageMode } from "./image-generation-rules.js";
 import {
+  requireAssetGatewayImageProvider,
   requireOpenAiCompatibleImageProvider,
   resolveImageGenerationProvider,
   type ImageGenerationProvider
@@ -79,8 +80,8 @@ export function assertAutoListingControllerImageGenerationContract(
   if (!input.imageGenerationConfigFile) {
     throw new Error("Auto-listing controller selected job image generation config file is required.");
   }
-  readOpenAiCompatibleImageGenerationConfig(
-    path.resolve(rootDir, input.imageGenerationConfigFile),
-    "Auto-listing controller selected job"
-  );
+  const resolved = path.resolve(rootDir, input.imageGenerationConfigFile);
+  if (!fs.existsSync(resolved)) throw new Error(`Auto-listing controller selected job image generation config file not found: ${resolved}`);
+  const parsed = JSON.parse(fs.readFileSync(resolved, "utf8")) as { provider?: unknown };
+  requireAssetGatewayImageProvider(parsed.provider, `Auto-listing controller selected job image generation config in ${resolved}`);
 }

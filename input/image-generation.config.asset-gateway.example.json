@@ -1,0 +1,9 @@
+{
+  "provider": "asset-gateway",
+  "gatewayEnvFile": "~/.config/bendishengtu/gateway.env",
+  "profile": "fast",
+  "width": 768,
+  "height": 768,
+  "pollIntervalMs": 2000,
+  "maxPollMs": 1800000
+}

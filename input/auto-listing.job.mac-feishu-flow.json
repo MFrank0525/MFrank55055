@@ -6,7 +6,7 @@
     "qualificationDir": "./input/auto-listing/qualifications",
     "feishuProductDataFile": "./data/feishu/products.json",
     "shopRootDir": "./input/auto-listing/shops",
-    "imageGenerationProvider": "openai-compatible",
+    "imageGenerationProvider": "asset-gateway",
     "imageGenerationConfigFile": "./input/image-generation.config.json",
     "mainImageExpectedCount": 4,
     "mainImageCountStrategy": "require_exact",

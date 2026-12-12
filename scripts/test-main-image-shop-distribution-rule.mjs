@@ -33,7 +33,7 @@ async function runSimulatedCategory(category) {
     sellingPointText: "延草纲目,示例产品,示例通用名称",
     brandedGenericName: "延草纲目示例通用名称",
     wordFiles,
-    imageGenerationProvider: "openai-compatible",
+    imageGenerationProvider: "asset-gateway",
     imageGenerationConfigFile: "",
     mainImageExpectedCount: 4,
     mainImageCountStrategy: "require_exact",
@@ -88,7 +88,7 @@ async function runRecoveredRawCategory(category) {
   fs.writeFileSync(
     configFile,
     JSON.stringify({
-      provider: "openai-compatible",
+      provider: "asset-gateway",
       apiUrl: "https://example.invalid/v1/videos",
       apiKey: "test-api-key",
       model: "gpt-image-2",
@@ -129,7 +129,7 @@ async function runRecoveredRawCategory(category) {
     sellingPointText: "延草纲目,示例产品,示例通用名称",
     brandedGenericName: "延草纲目示例通用名称",
     wordFiles,
-    imageGenerationProvider: "openai-compatible",
+    imageGenerationProvider: "asset-gateway",
     imageGenerationConfigFile: configFile,
     mainImageExpectedCount: 4,
     mainImageCountStrategy: "require_exact",

@@ -1,5 +1,12 @@
 # Auto-listing Requirement Trace
 
+## 2026-12-12 local asset gateway migration
+
+| Requirement | Implementation | Verification | Status |
+| --- | --- | --- | --- |
+| 电商主图不再使用旧远程中转站，统一读取 Mac 本机共用网关配置 | `src/autolist/asset-gateway-client.ts` 从 `~/.config/bendishengtu/gateway.env` 读取网关与密钥；仓库配置不保存密钥 | `npm run test:asset-gateway`; 真实 `/health` 返回 `gateway=ok, comfy=online` | verified |
+| 商品白底图按本地模型商品保真模式生成 | 每张主图以 `image_to_image`, `mode=product`, `profile=fast` 提交，白底图放在 `reference`，提交/状态/结果/下载均带 `X-API-Key` | `scripts/test-asset-gateway-client.mjs`; `npm run rules:check` | verified |
+
 ## 2026-11-27 managed Feishu table schema consolidation
 
 | Requirement | Implementation | Verification | Status |

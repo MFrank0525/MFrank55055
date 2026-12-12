@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isManifestEntryAcceptedForBatchCompletion } from "./publish-manifest.js";
-import { requireOpenAiCompatibleImageProvider } from "./image-generation-provider.js";
+import { requireAssetGatewayImageProvider } from "./image-generation-provider.js";
 import { selectRemainingResumeProductFolderNames } from "./resume-rules.js";
 
 type JsonObject = Record<string, unknown>;
@@ -105,7 +105,7 @@ export function buildFallbackSourceJobFromPreflight(rootDir: string, runtimeDir:
       titleDir: path.resolve(rootDir, "input/auto-listing/titles"),
       qualificationDir: String(source.qualificationDir),
       shopRootDir: String(source.shopRootDir),
-      imageGenerationProvider: requireOpenAiCompatibleImageProvider(
+      imageGenerationProvider: requireAssetGatewayImageProvider(
         source.imageGenerationProvider,
         "Unsafe publish resume preflight"
       ),

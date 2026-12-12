@@ -117,7 +117,7 @@ function assertFlowModeMatchesJob(jobFile: string, real: boolean): void {
 
 function printExternalCostSummary(jobFile: string, real: boolean): void {
   const job = loadJobSummary(jobFile);
-  const provider = job.input?.imageGenerationProvider || "openai-compatible";
+  const provider = job.input?.imageGenerationProvider || "asset-gateway";
   console.log("\n== External service summary ==");
   console.log(`Mode: ${real ? "real paid-capable" : "simulate"}`);
   console.log(`Image generation provider: ${provider}`);
@@ -212,11 +212,11 @@ function main(): void {
           "--",
           "--require-image-generation",
           "--image-generation-provider",
-          "openai-compatible",
+          "asset-gateway",
           "--image-generation-config",
           args.imageGenerationConfigFile
         ]
-      : ["run", "doctor:auto-listing", "--", "--image-generation-provider", "openai-compatible"]
+      : ["run", "doctor:auto-listing", "--", "--image-generation-provider", "asset-gateway"]
   );
   const currentBatchComplete = readCurrentBatchComplete(jobFile);
   const sameBatchRefreshAvailable =

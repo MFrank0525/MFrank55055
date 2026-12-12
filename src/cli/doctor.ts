@@ -4,8 +4,9 @@ import { execFileSync } from "node:child_process";
 import { resolveBrowserExecutable } from "../browser/launch.js";
 import { getShopSpecs } from "../autolist/product-category.js";
 import { readOpenAiCompatibleImageGenerationConfig } from "../autolist/image-generation-config.js";
+import { readAssetGatewayConfig } from "../autolist/asset-gateway-client.js";
 import {
-  requireOpenAiCompatibleImageProvider,
+  requireAssetGatewayImageProvider,
   resolveImageGenerationProvider
 } from "../autolist/image-generation-provider.js";
 import { validateFeishuProductPayload } from "../feishu/cache-contract.js";
@@ -131,23 +132,23 @@ function checkOpenAiCompatibleImageGenerationConfig(configFile: string, required
   const resolved = path.resolve(configFile || "input/image-generation.config.json");
   if (!fs.existsSync(resolved)) {
     return {
-      name: "OpenAI-compatible image generation config",
+      name: "local asset gateway config",
       ok: !required,
       required,
       detail: `missing: ${resolved}`
     };
   }
   try {
-    const parsed = readOpenAiCompatibleImageGenerationConfig(resolved, "Doctor");
+    const parsed = readAssetGatewayConfig(resolved);
     return {
-      name: "OpenAI-compatible image generation config",
+      name: "local asset gateway config",
       ok: true,
       required,
-      detail: `${resolved}; model=${parsed.model}; apiKey=present`
+      detail: `${resolved}; gateway=${parsed.gatewayUrl}; profile=${parsed.profile}; apiKey=present`
     };
   } catch (error) {
     return {
-      name: "OpenAI-compatible image generation config",
+      name: "local asset gateway config",
       ok: !required,
       required,
       detail: error instanceof Error ? error.message : String(error)
@@ -378,11 +379,11 @@ function autoListingChecks(options: DoctorOptions): CheckResult[] {
   const providerChecks: CheckResult[] = [];
   if (options.requireImageGeneration || options.imageGenerationProviderSupplied) {
     try {
-      requireOpenAiCompatibleImageProvider(options.imageGenerationProvider, "Doctor CLI");
+      requireAssetGatewayImageProvider(options.imageGenerationProvider, "Doctor CLI");
       providerChecks.push({
         name: "image generation provider selection",
         ok: true,
-        detail: "openai-compatible"
+        detail: "asset-gateway"
       });
     } catch (error) {
       providerChecks.push({
