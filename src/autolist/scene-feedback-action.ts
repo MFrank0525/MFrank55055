@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import { loadCase, digest } from "./scene-learning.js";
-import type { MainImageSceneAdherenceReport } from "./main-image-scene-adherence-rules.js";
+import { LOCAL_QWEN_VISION_MODEL, MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION, type MainImageSceneAdherenceReport } from "./main-image-scene-adherence-rules.js";
 
 export interface SceneSlot {
   slot: number;
@@ -26,14 +26,19 @@ export function recordSceneImages(root: string, caseId: string,
     if (s.slot !== i+1 || s.round !== Math.floor(i/4)+1 || !id || !s.shop || !s.prompt ||
         !/^[0-9a-f]{64}$/.test(s.imageDigest)) throw new Error("Invalid scene feedback slot");
     const audit = report?.items.find(r => r.imageIndex === s.slot && r.scenePrompt === source.prompts[s.round-1]);
+    const verified=report?.gateVersion===MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION &&
+      report.model===LOCAL_QWEN_VISION_MODEL && audit?.model===report.model;
     return { ...s, id, audit: audit ? {
+      verified,interactionMatch:audit.interactionMatch,brandFrameClear:audit.brandFrameClear,
+      brandFrameBreathingRoom:audit.brandFrameBreathingRoom,
       productDominant: audit.productDominant, productVisible: audit.productVisible,
       needMatch: audit.needMatch, environmentMatch: audit.environmentMatch,
       location: audit.observedLocationConcept, reasons: audit.reasons
     } : null };
   });
   const key = digest(JSON.stringify([caseId, slots]));
-  atomicWriteJson(path.join(root,"images",key+".json"), {caseId, records});
+  const evidence={caseId,records};
+  atomicWriteJson(path.join(root,"images",key+".json"), {...evidence,checksum:digest(JSON.stringify(evidence))});
   return key;
 }
 

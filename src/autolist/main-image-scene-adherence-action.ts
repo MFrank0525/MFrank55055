@@ -1,3 +1,5 @@
+import { foreground } from "./scene-priority-action.js";
+import { library } from "./scene-learning.js";
 import fs from "node:fs";
 import path from "node:path";
 import { prepareMainImageFrameBreathingAudit } from "./main-image-frame-breathing-audit.js";
@@ -138,7 +140,11 @@ async function inspectOne(options: {
   }
 }
 
-export async function inspectMainImageSceneAdherence(options: {
+export async function inspectMainImageSceneAdherence(options:Parameters<typeof inspectScenes>[0]):Promise<MainImageSceneAdherenceReport>{
+  return foreground(library,()=>inspectScenes(options));
+}
+
+async function inspectScenes(options: {
   images: Array<{ imageIndex: number; imageFile: string; scenePrompt: string; frameFile?: string }>;
   reportFile: string;
   host?: string;

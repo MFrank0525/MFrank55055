@@ -79,12 +79,13 @@ function similar(a: string, b: string) {
   return 2 * [...x].filter(g => y.has(g)).length >= 0.75 * (x.size + y.size);
 }
 
-export function chooseFive(pool: RatedScene[], rank = (s: RatedScene) => s.total): RatedScene[] {
+export function chooseFive(pool: RatedScene[], rank = (s: RatedScene) => s.total,
+  accept: (set:RatedScene[])=>boolean = ()=>true): RatedScene[] {
   const list = pool.filter(eligible).sort((a,b) => rank(b) - rank(a));
   let best: RatedScene[] = [], high = -Infinity;
   function search(from: number, set: RatedScene[], sum: number) {
     if (set.length === 5) {
-      if (sum > high) { high = sum; best = set; }
+      if (sum > high && accept(set)) { high = sum; best = set; }
       return;
     }
     for (let i = from; i <= list.length - (5 - set.length); i++) {
@@ -98,4 +99,20 @@ export function chooseFive(pool: RatedScene[], rank = (s: RatedScene) => s.total
   }
   search(0, [], 0);
   return best;
+}
+
+// A challenger can win all five slots. Compare both groups under this round's scores.
+export function compete(pool:RatedScene[], challengers:Set<string>, rank=(s:RatedScene)=>s.total) {
+  const baseline=chooseFive(pool.filter(r=>!challengers.has(r.id)),rank);
+  if(!challengers.size)return baseline;
+  if(!baseline.length)return chooseFive(pool,rank);
+  const sum=(rows:RatedScene[],key?:Criterion)=>rows.reduce((n,r)=>n+(key?r.scores[key]:r.total),0);
+  const floor=(rows:RatedScene[])=>Math.min(...rows.map(r=>r.total));
+  const critical:Criterion[]=["match","focus","motive","empathy","feasible"];
+  const better=chooseFive(pool,rank,set=>
+    set.some(r=>challengers.has(r.id)) &&
+    sum(set)>sum(baseline) && floor(set)>=floor(baseline) &&
+    critical.every(k=>sum(set,k)>=sum(baseline,k)) &&
+    set.reduce((total,r)=>total+rank(r),0)>baseline.reduce((total,r)=>total+rank(r),0));
+  return better.length?better:baseline;
 }

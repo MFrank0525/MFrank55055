@@ -1,8 +1,9 @@
+import { sceneLessonPrompt } from "./scene-demand-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteFile, atomicWriteJson } from "../utils/atomic-file.js";
-import { digest, feedbackRows } from "./scene-learning.js";
-import { criteria, eligible, type RatedScene } from "./scene-selection-rules.js";
+import { digest, feedbackRows, feedbackStamp } from "./scene-learning.js";
+import { chooseFive, criteria, eligible, type RatedScene } from "./scene-selection-rules.js";
 
 type Row = ReturnType<typeof feedbackRows>[number];
 type Pair = { product: string; good: RatedScene; bad: RatedScene };
@@ -29,14 +30,44 @@ export function trainingData(root: string, version: string) {
         pairs.push({product, good:good.item, bad:bad.item});
       }
     }
-    const scenes = c.selected.map(id => accepted.find(r => r.item.id === id)?.item.scene);
-    if (scenes.length !== 5 || scenes.some(s => !s) || new Set(c.selected).size !== 5) continue;
+    const selected = c.lesson ? chooseFive(accepted.map(r=>r.item)).map(r=>r.id) : c.selected;
+    const scenes = selected.map(id => accepted.find(r => r.item.id === id)?.item.scene);
+    if (scenes.length !== 5 || scenes.some(s => !s) || new Set(selected).size !== 5) continue;
     const answer = JSON.stringify({scenes});
     examples.set(digest(c.prompt+answer), { product, messages:[
       {role:"user", content:c.prompt}, {role:"assistant", content:answer}
     ]});
   }
   return { rows, pairs, examples:[...examples.values()] };
+}
+
+// Keep the single-scene practice task separate from the five-scene production contract.
+export function exportLessons(root:string, version:string) {
+  const rows = trainingData(root,version).rows;
+  const examples = new Map<string,{product:string;messages:object[];origin:string;caseId:string;id:string}>();
+  for (const row of rows) {
+    const {c,f,item}=row;
+    if (!c.lesson || f.verdict!=="accept" || !eligible(item)) continue;
+    const origin=c.lesson.origins[item.id].source;
+    if(origin==="original") continue;
+    const product=productKey(row);
+    const messages=[
+      {role:"user",content:sceneLessonPrompt(c.product,c.task,item.scene.locationConcept)},
+      {role:"assistant",content:JSON.stringify(item.scene)}
+    ];
+    examples.set(digest(JSON.stringify(messages)),{product,messages,origin,caseId:f.caseId,id:f.id});
+  }
+  const items=[...examples.values()];
+  if (!items.length) throw Error("No approved teacher or practice scenes");
+  const dir=path.join(root,"lesson-exports",digest(JSON.stringify([version,items])));
+  const counts:Record<string,number>={};
+  for(const split of ["train","holdout"]){
+    const lines=items.filter(r=>holdout(r.product)===(split==="holdout")).map(r=>JSON.stringify({messages:r.messages}));
+    counts[split]=lines.length;
+    atomicWriteFile(path.join(dir,split+".jsonl"),lines.length?lines.join("\n")+"\n":"");
+  }
+  atomicWriteJson(path.join(dir,"manifest.json"),{version,counts,sources:items.map(({messages,...rest})=>rest)});
+  return {dir,counts};
 }
 
 export function exportDataset(root: string, version: string) {
@@ -83,8 +114,10 @@ function rankWith(weights: number[], item: RatedScene) {
 }
 
 export function trainRanker(root: string, version: string) {
+  const stamp=feedbackStamp(root);
   const {pairs} = trainingData(root,version);
-  const model = { version, criteria, data:digest(JSON.stringify(pairs)), ...fitPreferences(pairs) };
+  if(feedbackStamp(root)!==stamp)throw Error("Feedback changed during training");
+  const model = { version, criteria, stamp, data:digest(JSON.stringify(pairs)), ...fitPreferences(pairs) };
   const key = digest(JSON.stringify(model));
   atomicWriteJson(path.join(root,"rankers",key+".json"), model);
   return {key,...model};
@@ -94,7 +127,7 @@ export function loadRanker(root: string, version: string, key?: string) {
   if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Invalid ranker id");
   const m = JSON.parse(fs.readFileSync(path.join(root,"rankers",key+".json"),"utf8"));
   if (digest(JSON.stringify(m))!==key || m.version!==version || !(m.measured>m.baseline) ||
-      m.data!==digest(JSON.stringify(trainingData(root, version).pairs)) ||
+      m.stamp!==feedbackStamp(root) ||
       JSON.stringify(m.criteria)!==JSON.stringify(criteria) || m.weights.length!==criteria.length ||
       !m.weights.every(Number.isFinite)) throw new Error("Ranker incompatible, stale or failed holdout");
   return (item: RatedScene) => rankWith(m.weights,item);

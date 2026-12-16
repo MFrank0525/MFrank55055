@@ -1,8 +1,10 @@
+import { enqueue,queueCounts } from "../dist/src/autolist/scene-queue-action.js";
+import { teacherRequest } from "../dist/src/autolist/scene-lesson-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import { library, loadCase, reviewCase, feedbackRows } from "../dist/src/autolist/scene-learning.js";
 import { recordPerformance } from "../dist/src/autolist/scene-feedback-action.js";
-import { trainRanker, exportDataset, trainingData } from "../dist/src/autolist/scene-training.js";
+import { trainRanker, exportLessons, exportDataset, trainingData } from "../dist/src/autolist/scene-training.js";
 import { LOCAL_QWEN_SCENE_PLANNER_VERSION as version } from "../dist/src/autolist/qwen-scene-planner.js";
 import { eligible } from "../dist/src/autolist/scene-selection-rules.js";
 import { atomicWriteFile } from "../dist/src/utils/atomic-file.js";
@@ -13,12 +15,23 @@ const dir = path.join(library,"cases");
 const cases = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter(x => /^[a-f0-9]{64}\.json$/.test(x))
   .map(x => x.slice(0,-5)).sort((a,b)=>fs.statSync(path.join(dir,b+".json")).mtimeMs-fs.statSync(path.join(dir,a+".json")).mtimeMs);
 
+const parents=cases.filter(id=>{
+  const c=loadCase(library,id);
+  return !c.lesson && c.version===version;
+});
+const taught=new Set(cases.map(id=>loadCase(library,id).lesson?.parent).filter(Boolean));
 function writeReview() {
   const feedback = feedbackRows(library);
   const list = cases.map(caseId=>{
     const c = loadCase(library,caseId);
-    return {caseId, product:c.product, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
-      id:r.id, scene:r.scene, reason:r.reason, score:r.total, eligible:eligible(r),
+    const origin=id=>c.lesson?.origins[id]?.source||c.challengers?.[id]?.source||(c.trial?.ids.includes(id)?"trial":"original");
+    const sources={teacher:"DeepSeek",practice:"千问练习",original:"千问原作",trial:"千问经验试用"};
+    const winners=c.selected.map(id=>sources[origin(id)]);
+    return {caseId, product:c.product, lesson:!!c.lesson, winners,
+      request:parents.includes(caseId)&&!taught.has(caseId)?teacherRequest(library,caseId).prompt:null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
+      id:r.id, scene:r.scene,
+      source:c.lesson ? (c.lesson.origins[r.id].source==="teacher" ?
+        "DeepSeek 场景 · 结构化摘录 "+c.lesson.references[c.lesson.origins[r.id].index-1] : c.lesson.origins[r.id].source==="practice"?"千问学习后新作":"千问独立候选") : sources[origin(r.id)], reason:r.reason, score:r.total, eligible:eligible(r),
       label:feedback.find(x=>x.f.caseId===caseId && x.f.id===r.id)?.f.verdict
     }))};
   });
@@ -30,13 +43,30 @@ const cases=${JSON.stringify(list).replaceAll("<","\\u003c")};
 const rows=[];
 function add(parent,tag,text){let e=document.createElement(tag);e.textContent=text;parent.appendChild(e);return e}
 for(const c of cases){
- const d=add(document.body,'details','');d.open=c.selected.length>0&&c.current;
- add(d,'summary',c.product+' · '+(c.selected.length?'已选 '+c.selected.length+' 条':'未成组')+' · '+c.caseId.slice(0,8));
+ const d=add(document.body,'details','');d.open=c.current&&(c.lesson||c.selected.length>0);
+ add(d,'summary',c.product+(c.lesson?' · 联合教学':' · 独立规划')+' · '+(c.selected.length?'已选 '+c.selected.length+' 条':'未成组')+' · '+c.caseId.slice(0,8));
+ if(c.winners.length){const stats=add(d,'details','');add(stats,'summary','查看入选来源');add(stats,'p',c.winners.join(' · '))}
+ if(c.request){
+   const panel=add(d,'details','');add(panel,'summary','待教学 · 同一 DeepSeek 话题使用');
+   const txt=add(panel,'textarea',c.request);txt.readOnly=true;txt.rows=6;txt.style.width='96%';
+   add(panel,'button','选择完整提问').onclick=()=>txt.select();
+   const answer=add(panel,'textarea','');answer.rows=5;answer.style.width='96%';answer.placeholder='粘贴该话题返回的 JSON';
+   add(panel,'button','下载老师回答').onclick=()=>{
+     try{
+       const parsed=JSON.parse(answer.value);
+       if(!parsed.ticket||!Array.isArray(parsed.scenes)||parsed.scenes.length!==5)throw Error();
+       const link=document.createElement('a');link.download='scene-teacher.json';
+       link.href=URL.createObjectURL(new Blob([JSON.stringify(parsed)],{type:'application/json'}));link.click();
+     }catch{alert('请粘贴完整 JSON，包含 ticket 和五条 scenes')}
+   };
+   add(panel,'p','下载后在项目运行 npm run scene:learning -- learn ~/Downloads/scene-teacher.json');
+ }
  for(const r of [...c.rows].sort((a,b)=>Number(c.selected.includes(b.id))-Number(c.selected.includes(a.id)))){
  const a=add(d,'article',''),s=r.scene;
  add(a,'strong',(c.selected.includes(r.id)?'入选 · ':'候选 · ')+r.id+'　'+s.consumerMoment);
  add(a,'p',[s.environment,s.interaction,s.mood].join(' / '));
  add(a,'small',r.score+' 分 · '+r.reason+(r.label?' · 已记录 '+r.label:''));add(a,'br','');
+ if(r.source){const info=add(a,'details','');add(info,'summary','查看来源');add(info,'p',r.source)}
  const v=add(a,'select','');v.add(new Option('不更改',''));if(r.eligible)v.add(new Option('认可','accept'));v.add(new Option('不认可','reject'));
  const t=add(a,'input','');t.placeholder='选择评价后填写具体原因';t.maxLength=200;rows.push({caseId:c.caseId,id:r.id,v,t});
  }}
@@ -53,7 +83,20 @@ document.getElementById('save').onclick=()=>{
 
 if (cmd==="status") {
   const {rows,pairs,examples}=trainingData(library,version);
-  print({library,version,cases:cases.length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+  const second=path.join(library,"second-review"),exp=path.join(library,"experience");
+  const reviewedTwice=cases.filter(id=>fs.existsSync(path.join(second,id+".json"))).length;
+  const experience=fs.existsSync(exp)?fs.readdirSync(exp).filter(f=>f.endsWith(".json")).flatMap(f=>JSON.parse(fs.readFileSync(path.join(exp,f))).rows):[];
+  const state=path.join(library,"image-training","state.json");
+  const imageTraining=fs.existsSync(state)?JSON.parse(fs.readFileSync(state,"utf8")):{status:"collecting",train:0,holdout:0};
+  print({library,version,imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(id=>!taught.has(id)).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+} else if(cmd==="queue") {
+  print(parents.filter(id=>!taught.has(id)).map(id=>({id,product:loadCase(library,id).product})));
+} else if(cmd==="request") console.log(teacherRequest(library,file).prompt);
+else if(cmd==="learn"){
+  const reply=JSON.parse(fs.readFileSync(file,"utf8"));
+  const matches=parents.filter(id=>teacherRequest(library,id).ticket===reply.ticket);
+  if(matches.length!==1) throw Error("Unknown or ambiguous teacher ticket");
+  print(enqueue(library,matches[0],reply));
 } else if(cmd==="review") writeReview();
 else if(cmd==="feedback"||cmd==="metrics"){
   const data=JSON.parse(fs.readFileSync(file,"utf8"));
@@ -64,5 +107,6 @@ else if(cmd==="feedback"||cmd==="metrics"){
   }
   console.log("Recorded",data.length);
 } else if(cmd==="export") print(exportDataset(library,version));
+else if(cmd==="export-lessons") print(exportLessons(library,version));
 else if(cmd==="train") print(trainRanker(library,version));
-else throw Error("Use status|review|feedback FILE|metrics FILE|export|train");
+else throw Error("Use status|queue|request ID|learn FILE|review|feedback FILE|metrics FILE|export|export-lessons|train");
