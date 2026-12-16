@@ -200,6 +200,9 @@ for (const [key, value, pattern] of [
 }
 assert.match(plannerPrompt, /商品是第一视觉焦点/);
 assert.throws(() => assertSceneDemandCue("颈椎护理", "低头读书", "工位", "人脸特写"), /抢占主体/);
+assert.doesNotThrow(() => assertSceneDemandCue("日常防晒", "驶出地下车库出口", "挡风玻璃透入强烈直射光", "目光注视前方"));
+assert.throws(() => assertSceneDemandCue("日常防晒", "夜间停车", "车灯直射光", "目光注视前方"), /白天/);
+assert.doesNotThrow(() => assertSceneDemandCue("颈椎护理", "保持固定坐姿后停车", "驾驶座", "放松肩膀"));
 const winter = buildLocalQwenScenePlannerPrompt({userCognitionName:"皲裂护理软膏", sellingPointText:sellingPointText.replace("唇部干燥护理","冻疮膏").replace("日常清爽润护","凡士林+羊毛脂")});
 assert.doesNotMatch(winter, /凡士林|羊毛脂/);
 console.log("local Qwen scene planner rule passed");
