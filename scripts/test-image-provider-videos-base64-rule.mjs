@@ -1430,7 +1430,7 @@ try {
           sellingPointText: "test product",
           brandedGenericName: "test product",
           wordFiles: [unsafeRestartPromptFile],
-          imageGenerationProvider: "asset-gateway",
+          imageGenerationProvider: "openai-compatible",
           imageGenerationConfigFile: unsafeRestartConfigFile,
           mainImageExpectedCount: 1,
           mainImageCountStrategy: "exact",
@@ -1486,7 +1486,7 @@ async function captureProviderFailure(label, fetchImpl) {
           sellingPointText: "test product",
           brandedGenericName: "test product",
           wordFiles: [unsafeRestartPromptFile],
-          imageGenerationProvider: "asset-gateway",
+          imageGenerationProvider: "openai-compatible",
           imageGenerationConfigFile: unsafeRestartConfigFile,
           mainImageExpectedCount: 1,
           mainImageCountStrategy: "exact",
@@ -1593,7 +1593,7 @@ try {
     sellingPointText: "test product",
     brandedGenericName: "test product",
     wordFiles: [unsafeRestartPromptFile],
-    imageGenerationProvider: "asset-gateway",
+    imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: unsafeRestartConfigFile,
     mainImageExpectedCount: 1,
     mainImageCountStrategy: "exact",
@@ -1669,7 +1669,7 @@ try {
     sellingPointText: "test product",
     brandedGenericName: "test product",
     wordFiles: [unsafeRestartPromptFile],
-    imageGenerationProvider: "asset-gateway",
+    imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: unsafeRestartConfigFile,
     mainImageExpectedCount: 1,
     mainImageCountStrategy: "exact",
@@ -1762,7 +1762,7 @@ try {
     sellingPointText: "test product",
     brandedGenericName: "test product",
     wordFiles: [unsafeRestartPromptFile],
-    imageGenerationProvider: "asset-gateway",
+    imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: unsafeRestartConfigFile,
     mainImageExpectedCount: 1,
     mainImageCountStrategy: "exact",
@@ -1853,7 +1853,7 @@ try {
     sellingPointText: "test product",
     brandedGenericName: "test product",
     wordFiles: [unsafeRestartPromptFile],
-    imageGenerationProvider: "asset-gateway",
+    imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: unsafeRestartConfigFile,
     mainImageExpectedCount: 1,
     mainImageCountStrategy: "exact",
@@ -1966,7 +1966,7 @@ try {
       sellingPointText: "test product",
       brandedGenericName: "test product",
       wordFiles: [unsafeRestartPromptFile],
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
       mainImageExpectedCount: 2,
       mainImageCountStrategy: "exact",
@@ -2025,7 +2025,7 @@ try {
     brandedGenericName: "test product",
     wordFiles: [revisedPolicyPromptFile],
     feishuPromptRevisionVerified: true,
-    imageGenerationProvider: "asset-gateway",
+    imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: unsafeRestartConfigFile,
     mainImageExpectedCount: 2,
     mainImageCountStrategy: "exact",
@@ -2240,7 +2240,7 @@ try {
       sellingPointText: "test product",
       brandedGenericName: "test product",
       wordFiles: [unsafeRestartPromptFile],
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
       mainImageExpectedCount: 1,
       mainImageCountStrategy: "exact",
@@ -2285,7 +2285,7 @@ try {
           sellingPointText: "test product",
           brandedGenericName: "test product",
           wordFiles: [unsafeRestartPromptFile],
-          imageGenerationProvider: "asset-gateway",
+          imageGenerationProvider: "openai-compatible",
           imageGenerationConfigFile: unsafeRestartConfigFile,
           mainImageExpectedCount: 1,
           mainImageCountStrategy: "exact",
@@ -2337,7 +2337,7 @@ try {
       sellingPointText: "test product",
       brandedGenericName: "test product",
       wordFiles: [unsafeRestartPromptFile],
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
       mainImageExpectedCount: 1,
       mainImageCountStrategy: "exact",
@@ -2390,7 +2390,7 @@ try {
           sellingPointText: "test product",
           brandedGenericName: "test product",
           wordFiles: [unsafeRestartPromptFile],
-          imageGenerationProvider: "asset-gateway",
+          imageGenerationProvider: "openai-compatible",
           imageGenerationConfigFile: unsafeRestartConfigFile,
           mainImageExpectedCount: 1,
           mainImageCountStrategy: "exact",
@@ -2466,7 +2466,7 @@ try {
       sellingPointText: "test product",
       brandedGenericName: "test product",
       wordFiles: [unsafeRestartPromptFile],
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
       mainImageExpectedCount: 1,
       mainImageCountStrategy: "exact",
@@ -2527,7 +2527,7 @@ try {
       sellingPointText: "test product",
       brandedGenericName: "test product",
       wordFiles: [unsafeRestartPromptFile],
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
       mainImageExpectedCount: 1,
       mainImageCountStrategy: "exact",
@@ -2625,7 +2625,7 @@ for (const [label, failedPayload, expectedReason] of [
             sellingPointText: "test product",
             brandedGenericName: "test product",
             wordFiles: [unsafeRestartPromptFile],
-            imageGenerationProvider: "asset-gateway",
+            imageGenerationProvider: "openai-compatible",
             imageGenerationConfigFile: unsafeRestartConfigFile,
             mainImageExpectedCount: 1,
             mainImageCountStrategy: "exact",
@@ -2680,7 +2680,7 @@ for (const [label, failedPayload, expectedReason] of [
         sellingPointText: "test product",
         brandedGenericName: "test product",
         wordFiles: [unsafeRestartPromptFile],
-        imageGenerationProvider: "asset-gateway",
+        imageGenerationProvider: "openai-compatible",
         imageGenerationConfigFile: unsafeRestartConfigFile,
         mainImageExpectedCount: 1,
         mainImageCountStrategy: "exact",
@@ -2801,3 +2801,22 @@ assert.deepEqual(summarizeVideosBase64PaidResumePlan(partialPolicyFailedProduct.
   pollSlots: [],
   blockedSlots: []
 });
+
+// Only relay API downloads may receive the relay credential.
+{
+  const { downloadGeneratedImage } = await import("../dist/src/autolist/main-image-provider-action.js");
+  const originalFetch = globalThis.fetch;
+  const headers = [];
+  try {
+    globalThis.fetch = async (_, init) => {
+      headers.push(new Headers(init.headers).get("authorization"));
+      return new Response("", { status: 404 });
+    };
+    for (const url of ["https://cdn.example/v1/image", "https://relay.example/img?q=/v1/", "https://relay.example/v1/videos/id/content"]) {
+      await assert.rejects(downloadGeneratedImage(url, "unused", "test-token", 1000, "https://relay.example/v1/videos"));
+    }
+    assert.deepEqual(headers, [null, null, "Bearer test-token"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}

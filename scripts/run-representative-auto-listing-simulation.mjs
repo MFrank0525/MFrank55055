@@ -79,7 +79,7 @@ export async function runRepresentativeSimulation() {
       paidImageSubmissionLedgerDir: path.join(root, "data", "auto-listing", "paid-image-submissions"),
       pauseSignalFile: path.join(root, "data", "auto-listing", "pause.requested"),
       archiveMainImageDir: path.join(root, "archive"),
-      imageGenerationProvider: "asset-gateway",
+      imageGenerationProvider: "openai-compatible",
       mainImageExpectedCount: 4,
       mainImageCountStrategy: "require_exact",
       titleCount: 20,

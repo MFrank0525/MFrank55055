@@ -52,7 +52,6 @@ import {
 import { prepareVideosBase64ReferenceImage } from "./videos-base64-reference.js";
 import { archiveRejectedMainImageCollage, assertMainImageIsSinglePoster, isMainImageCollageRejectionReason, MAIN_IMAGE_COLLAGE_REJECTION_CODE, MAIN_IMAGE_COLLAGE_RETRY_EXHAUSTED_CODE, MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT, resolveMainImageCollageRetry } from "./main-image-collage-action.js";
 import { recoverRejectedCollageFalsePositive } from "./main-image-collage-recovery-action.js";
-import { generateProductImagesWithAssetGateway } from "./asset-gateway-client.js";
 import {
   buildMainImageVariablePrompt,
   MAIN_IMAGE_SQUARE_PROMPT_CONTRACT
@@ -506,12 +505,14 @@ export function readOpenAiCompatibleImageConfig(configFile: string): OpenAiCompa
   };
 }
 
-export async function downloadGeneratedImage(url: string, targetFile: string, apiKey: string, timeoutMs: number): Promise<void> {
+export async function downloadGeneratedImage(url: string, targetFile: string, apiKey: string, timeoutMs: number, apiUrl: string): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), resolveImageDownloadTimeoutMs(timeoutMs));
   try {
+    const target = new URL(url);
+    const authenticated = target.origin === new URL(apiUrl).origin && target.pathname.startsWith("/v1/");
     const response = await fetch(url, {
-      headers: url.includes("/v1/") ? { Authorization: "Bearer " + apiKey } : undefined,
+      headers: authenticated ? { Authorization: "Bearer " + apiKey } : undefined,
       signal: controller.signal
     });
     if (!response.ok) {
@@ -654,23 +655,6 @@ export async function generateWithOpenAiCompatibleProvider(options: {
 }): Promise<Array<{ file: string; submitId: string }>> {
   fs.mkdirSync(options.downloadDir, { recursive: true });
 
-  const rawProviderConfig = JSON.parse(fs.readFileSync(path.resolve(options.configFile), "utf8")) as { provider?: unknown };
-  if (rawProviderConfig.provider === "asset-gateway") {
-    const requestedImageIndexes = options.requestedImageIndexes || Array.from(
-      { length: Math.max(1, options.expectedImageCount || 1) },
-      (_, index) => index + 1
-    );
-    return generateProductImagesWithAssetGateway({
-      configFile: options.configFile,
-      promptText: options.promptText,
-      promptTextByImageIndex: options.promptTextByImageIndex,
-      sourceImagePath: options.sourceImagePath,
-      downloadDir: options.downloadDir,
-      requestedImageIndexes,
-      onProgress: options.onProgress
-    });
-  }
-
   const config = readOpenAiCompatibleImageConfig(options.configFile);
   const mode = resolveOpenAiCompatibleImageMode(config.mode, config.apiUrl);
   const count = Math.max(1, options.expectedImageCount || 1);
@@ -697,6 +681,7 @@ export async function generateWithOpenAiCompatibleProvider(options: {
     try {
       const request = (async () => {
         const response = await fetch(config.apiUrl, {
+          redirect: "error",
           method: "POST",
           headers: {
             Authorization: "Bearer " + config.apiKey,
@@ -922,7 +907,7 @@ export async function generateWithOpenAiCompatibleProvider(options: {
   ): Promise<void> => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await downloadGeneratedImage(resultUrl, targetFile, config.apiKey || "", timeoutMs);
+        await downloadGeneratedImage(resultUrl, targetFile, config.apiKey || "", timeoutMs, config.apiUrl);
         return;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

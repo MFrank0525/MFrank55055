@@ -41,7 +41,7 @@ import { reconcileStrictProviderLogOutcome } from "./paid-image-provider-log-rec
 import { recoverOrphanedPaidImageReservations } from "./paid-image-task-recovery-action.js";
 import { resolveMainImageShopAssignments, shopCodeFromFolder } from "./product-category.js";
 import type { ImageGenerationProvider, MainImageArtifact, MainImageCountStrategy, MainImageGeneratedFile } from "./types.js";
-import { requireAssetGatewayImageProvider } from "./image-generation-provider.js";
+import { requireOpenAiCompatibleImageProvider } from "./image-generation-provider.js";
 
 export * from "./main-image-provider-action.js";
 import {
@@ -542,9 +542,8 @@ export async function generateMainImageAssets(options: {
     };
   }
 
-  requireAssetGatewayImageProvider(options.imageGenerationProvider, "Main image generation");
-  const imageGenerationConfig = JSON.parse(fs.readFileSync(options.imageGenerationConfigFile, "utf8")) as { provider?: string; submitConcurrency?: number };
-  const usingAssetGateway = imageGenerationConfig.provider === "asset-gateway";
+  requireOpenAiCompatibleImageProvider(options.imageGenerationProvider, "Main image generation");
+  const imageGenerationConfig = readOpenAiCompatibleImageConfig(options.imageGenerationConfigFile);
   const videosBase64SubmitGate = createConcurrencyGate(
     resolveVideosBase64SubmitConcurrency(imageGenerationConfig.submitConcurrency)
   );
@@ -771,7 +770,7 @@ export async function generateMainImageAssets(options: {
   let paidReplayPreflightSummary = fs.existsSync(productDir)
     ? summarizePaidImageProductLedger(productDir)
     : undefined;
-  if (!usingAssetGateway && paidReplayPreflightSummary && paidReplayPreflightSummary.reserved > 0) {
+  if (paidReplayPreflightSummary && paidReplayPreflightSummary.reserved > 0) {
     try {
       const recoveredSlots = await recoverOrphanedPaidImageReservations({
         configFile: options.imageGenerationConfigFile,
@@ -794,7 +793,7 @@ export async function generateMainImageAssets(options: {
       );
     }
   }
-  if (!usingAssetGateway && paidReplayPreflightSummary && paidReplayPreflightSummary.ambiguous > 0) {
+  if (paidReplayPreflightSummary && paidReplayPreflightSummary.ambiguous > 0) {
     try {
       const reconciliation = await reconcileStrictProviderLogOutcome({
         configFile: options.imageGenerationConfigFile,
@@ -830,9 +829,6 @@ export async function generateMainImageAssets(options: {
       break;
     } catch (error) {
       roundFailure = error;
-      if (usingAssetGateway) {
-        break;
-      }
       if (!fs.existsSync(productDir)) {
         break;
       }
@@ -873,9 +869,6 @@ export async function generateMainImageAssets(options: {
     }
   }
   if (roundFailure) {
-    if (usingAssetGateway) {
-      throw roundFailure;
-    }
     if (fs.existsSync(productDir)) {
       const summary = summarizePaidImageProductLedger(productDir);
       if (resolvePaidImageLedgerFailureDisposition(summary) === "safety_block") {
