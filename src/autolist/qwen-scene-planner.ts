@@ -1,3 +1,4 @@
+import { assertSceneDemandCue, sceneDemandBrief, SCENE_SUPPORT_BRIEF } from "./scene-demand-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeFileName } from "../utils/path-names.js";
@@ -15,7 +16,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v12";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v15";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -112,13 +113,18 @@ function extractBodySiteHint(approvedCopy: string): string {
     .find((line) => line.startsWith("核心卖点："))
     ?.replace(/^核心卖点：/u, "")
     .split("；") || [];
-  return coreSellingPoints.find((part) => /(?:面部|脸部|唇部|口腔|鼻腔|颈部|腰部|腿部|足部|脚部|手部|手指|脚趾|关节|皮肤)$/u.test(part)) || "";
+  const sites = coreSellingPoints.join("；").match(/手指脚趾关节|手足|面部|脸部|唇部|口腔|鼻腔|颈部|腰部|腿部|足部|脚部|手部|手指|脚趾|关节|皮肤/gu) || [];
+  return sites.sort((a, b) => b.length - a.length)[0] || "";
 }
 
 function derivePrimaryNeedAnchors(approvedCopy: string): string[] {
   const sourceAnchors = extractPrimaryNeedSourceAnchors(approvedCopy);
   const bodySite = extractBodySiteHint(approvedCopy);
-  const taskAnchors = sourceAnchors.map((sourceAnchor) => {
+  const ingredients = approvedCopy.split("核心卖点：")[1]?.split("；") || [];
+  const taskAnchors = sourceAnchors.filter((anchor) =>
+    !/[+＋].+|^\d+(?:g|ml|片|支|克)/iu.test(anchor) &&
+    !ingredients.some((item) => /成分|配方|原料/u.test(item) && item.includes(anchor))
+  ).map((sourceAnchor) => {
     if (USER_TASK_PATTERN.test(sourceAnchor)) return sourceAnchor;
     const subject = sourceAnchor
       .replace(PRODUCT_FORM_SUFFIX_PATTERN, "")
@@ -147,31 +153,33 @@ const FORBIDDEN_SCENE_TERMS = [
   "其他产品", "其他商品", "其他护理品", "其他药品", "可读文字", "广告牌", "标签文字"
 ] as const;
 
-const SCENE_SCHEMA = {
-  type: "object",
-  properties: {
-    scenes: {
-      type: "array",
-      minItems: 5,
-      maxItems: 5,
-      items: {
-        type: "object",
-        properties: {
-          locationConcept: { type: "string", enum: SCENE_LOCATION_CONCEPTS },
-          userNeed: { type: "string", minLength: 4, maxLength: 80 },
-          consumerMoment: { type: "string", minLength: 4, maxLength: 80 },
-          environment: { type: "string", minLength: 4, maxLength: 80 },
-          mood: { type: "string", minLength: 4, maxLength: 80 },
-          interaction: { type: "string", minLength: 4, maxLength: 80 }
-        },
-        required: ["locationConcept", "userNeed", "consumerMoment", "environment", "mood", "interaction"],
-        additionalProperties: false
+function sceneSchema(task: string) {
+  return {
+    type: "object",
+    properties: {
+      scenes: {
+        type: "array",
+        minItems: 5,
+        maxItems: 5,
+        items: {
+          type: "object",
+          properties: {
+            locationConcept: { type: "string", enum: SCENE_LOCATION_CONCEPTS },
+            userNeed: { type: "string", enum: [task] },
+            consumerMoment: { type: "string", minLength: 4, maxLength: 80 },
+            environment: { type: "string", minLength: 4, maxLength: 80 },
+            mood: { type: "string", minLength: 4, maxLength: 80 },
+            interaction: { type: "string", minLength: 4, maxLength: 80 }
+          },
+          required: ["locationConcept", "userNeed", "consumerMoment", "environment", "mood", "interaction"],
+          additionalProperties: false
+        }
       }
-    }
-  },
-  required: ["scenes"],
-  additionalProperties: false
-} as const;
+    },
+    required: ["scenes"],
+    additionalProperties: false
+  } as const;
+}
 
 function ensureTaskDir(runtimeDir: string, taskId: string): string {
   const taskDir = path.join(runtimeDir, "tasks", sanitizeFileName(taskId));
@@ -190,12 +198,18 @@ function normalizeSceneText(value: unknown): string {
 
 function normalizeSceneField(value: unknown, label: string): string {
   const text = normalizeSceneText(value);
+  if (!/\p{Script=Han}/u.test(text) || /[a-z]{5,}/iu.test(text)) {
+    throw new Error(`Local Qwen scene field ${label} must use concise Chinese.`);
+  }
   if (text.length < 4 || text.length > 80) {
     throw new Error(`Local Qwen scene field ${label} must contain 4-80 characters.`);
   }
   const forbidden = FORBIDDEN_SCENE_TERMS.find((term) => text.includes(term));
   if (forbidden) {
     throw new Error(`Local Qwen scene field ${label} crossed a visual boundary: ${forbidden}.`);
+  }
+  if (/主标题|副标题|卖点|海报文案|广告语|字样|排版|字体|二维码|商品摆放|产品摆放/u.test(text)) {
+    throw new Error(`Local Qwen scene field ${label} must contain only a scene, without copy or layout.`);
   }
   if (label.endsWith(".userNeed") && /(官方正品|无菌|器械|成分|技术)/u.test(text)) {
     throw new Error(`Local Qwen scene field ${label} used a feature or credential as a user need: ${text}.`);
@@ -218,6 +232,11 @@ function normalizeInteractionField(value: unknown, label: string, locationConcep
   return normalizeSceneField(text, label);
 }
 
+function resolveSceneTask(anchors: string[]): string {
+  const primary = anchors[0];
+  return primary.startsWith("围绕") ? primary : `日常生活中需要${primary}`;
+}
+
 export function buildLocalQwenScenePlannerPrompt(input: {
   sellingPointText: string;
   userCognitionName?: string;
@@ -237,15 +256,19 @@ export function buildLocalQwenScenePlannerPrompt(input: {
   return [
     `【本地场景规划契约 ${LOCAL_QWEN_SCENE_PLANNER_VERSION}】`,
     `当前商品：${productName}`,
-    approvedCopy,
+    SCENE_SUPPORT_BRIEF,
+    "只规划场景，文案与商品由下游独立处理。只描述一个静止瞬间，不写商品摆放、包装、画面文字、标识、排版、卖点或购买理由。",
     `主要用户任务锚点（不可被核心卖点替换）：${primaryNeedAnchor}`,
     "先从已审核产品文案中识别用户为什么会需要当前商品，再规划5个互不重复、真实可拍、能促成理解与购买的场景。每个场景只描述locationConcept、userNeed、consumerMoment、environment、mood、interaction六项。",
-    "userNeed必须是用户要完成的事情或要解决的真实使用需求，并直接来自商品名称、通用名称和已审核文案；上面的锚点已经由程序改写成可执行的用户任务，优先原样使用该任务措辞，不得原样复制商品名、主标题或副标题充当需求；不得退回商品名、主标题或副标题。场景必须让目标用户一眼看懂‘这正是我需要它的时刻’。",
-    "五个userNeed都必须直接重述上面的同一个主要用户任务锚点，不得用后面的核心卖点替换、扩展或另起次级用途。核心卖点只能作为画面中的选择理由或信任证据，永远不能决定消费场景。若锚点含防晒，五个需求都必须明确是日晒或紫外线环境下的面部防晒，不得写成创面、晒后修复、敏感肌护理、无菌护理或正品查验；只选阳光暴露明确、需求强烈的白天场景，不选夕阳、夜晚或缺少日晒动机的场景。",
+    `五个userNeed都必须直接重述上面的同一个主要用户任务锚点，固定为“${resolveSceneTask(primaryNeedAnchors)}”。不得原样复制商品名、主标题或副标题充当需求，不得退回商品名、主标题或副标题。防晒只选阳光暴露明确、需求强烈的白天场景，写明阳光来源，不安排日光浴。`,
+    `购买动机检验：${sceneDemandBrief(resolveSceneTask(primaryNeedAnchors))}。假如换成另一类商品仍毫无违和感，重选。每一条都要把触发需求的可见线索写进consumerMoment或interaction，不要只写在userNeed或mood里。`,
+    `地点词典：${Object.entries(SCENE_LOCATION_CANONICAL_CUES).map(([id, cue]) => id + "=" + cue).join("，")}。驾车禁止闭眼或分心，只用vehicle，travel-transit只用高铁、机场或酒店。不要写仪表盘、屏幕、痕迹。`,
+    "除locationConcept外全用简体中文。除固定任务外每项用4到32字，句子完整。选真实的五个不同活动节点，让人一眼认出自己刚遇到的情境。每个镜头只拍同一时间同一处，卧室与浴室不可混用。",
+    "consumerMoment写具体活动因何暂停或即将开始，environment写一处可辨识的现场细节与光源，interaction写能看出这个时刻的姿态或物件关系，mood写克制的情绪。五次不要重复同一姿势或只是把商品换个桌面。禁止空泛的‘自然互动、建立联系、满足需求’。",
     "官方正品、无菌型、器械等级、成分、技术和包装特点属于信任证据或产品特征，不得单独当成userNeed。不要把5条卖点机械改写成5个需求；允许多个场景服务同一个核心需求，只要消费时刻真实且不同。",
-    "不得把创面相关卖点外推成术后、医院或患者场景，也不得从无菌、防晒、护理等词外推抵御细菌、治疗、即时安抚、医疗级认证或其他未逐字提供的效果。interaction只描述画面中可见的人物姿态、商品位置和环境关系，不写协同作用、持续连接、标准配置等抽象功效结论。",
+    "不得把创面相关卖点外推成术后、医院或患者场景，也不得从无菌、防晒、护理等词外推抵御细菌、治疗、即时安抚、医疗级认证或其他未逐字提供的效果。interaction只描述画面中可见的活动线索和环境关系，不写协同作用、持续连接、标准配置等抽象功效结论。",
     "不得描述或猜测包装形态、瓶管盒罐、容器、标签、颜色、规格、成分、适用人群、治疗结果、医院医生、前后对比、其他商品或任何新增文字。",
-    "consumerMoment只回答何时、何地发生消费需求，不写商品接触动作、包装结构或身体异常；interaction只写人与商品或使用部位的高层关系，不写拿、握、托、按、挤、喷、开盖、取用等具体包装动作。",
+    "consumerMoment只回答何时、何地发生消费需求，不写商品接触动作、包装结构或身体异常；interaction只写活动暂停时环境物件的位置或人物自然姿态，不展示商品使用过程，不出现贴敷、涂抹、颈托、护具等器械，不描写商品放在哪里，商品位置交由构图决定，不写拿、握、托、按、挤、喷、开盖、取用等具体包装动作。",
     "人物、手部、使用部位、纯商品、步骤、材质原理、配色和光线都只是可选表现手段；只在能更准确解释当前userNeed和consumerMoment时使用，禁止为了凑固定模板强加。",
     "userNeed和consumerMoment使用积极的任务表达，不用红肿、疼痛、焦虑等身体异常或痛苦来制造需求；不得呈现伤口、治疗过程、使用前后对比或夸大结果。",
     "五个场景的时间、地点或互动方式必须形成有意义的差异；多个场景可以服务同一核心需求，但必须对应不同的真实消费时刻，而不是换背景重复摆拍。",
@@ -284,6 +307,13 @@ export function validateLocalQwenSceneRecords(
   normalized.forEach((scene, index) => {
     if (disallowedExactNeeds.has(normalizeNeedComparison(scene.userNeed))) {
       throw new Error(`Local Qwen scene ${index + 1} copied a product title instead of expressing a user job.`);
+    }
+    const shot = scene.consumerMoment + scene.environment + scene.interaction;
+    if (/颈托|护具|拐杖|绷带|注射器|理疗仪/u.test(shot) || /握持|贴敷后|正在贴敷|涂抹动作/u.test(scene.interaction)) {
+      throw new Error(`Local Qwen scene ${index + 1} must show the activity before use, without other equipment or package handling.`);
+    }
+    if (/卧室|床边|床头|床畔/u.test(shot) && /浴室|洗手台|淋浴|洗漱台/u.test(shot)) {
+      throw new Error(`Local Qwen scene ${index + 1} mixes bedroom and bathroom in one shot.`);
     }
     if (OUTDOOR_SCENE_PATTERN.test(scene.environment) && INDOOR_SCENE_PATTERN.test(scene.interaction)) {
       throw new Error(`Local Qwen scene ${index + 1} mixes an outdoor environment with an indoor interaction.`);
@@ -343,7 +373,7 @@ export function buildBoundedSceneClauses(input: {
     `环境：${scene.environment}。`,
     `氛围：${scene.mood}。`,
     `互动关系：${scene.interaction}。`,
-    "需求匹配：人物、局部、纯商品、步骤、配色与道具都只在有助于解释上述用户需求时使用，不为凑模板强加。",
+    "需求匹配：仅在中远景保留一个活动线索，前景留给商品。",
     `当前商品仅指${input.productName.trim()}；完整参考商品组必须原样、成组、最大且最清晰地位于前景，包装数量、文字、比例、颜色和标识只以参考图为准。`,
     "场景不得出现症状、伤口、医院医生、治疗结果、前后对比、其他商品、促销元素或任何额外可读文字。"
   ].join(""));
@@ -361,6 +391,7 @@ function simulatedSceneRecords(): QwenSceneRecord[] {
 
 async function callLocalQwen(options: {
   promptText: string;
+  task: string;
   model: string;
   host: string;
   timeoutMs: number;
@@ -376,8 +407,8 @@ async function callLocalQwen(options: {
         model: options.model,
         prompt: options.promptText,
         stream: false,
-        think: false,
-        format: SCENE_SCHEMA,
+        think: true,
+        format: sceneSchema(options.task),
         options: { temperature: 0.35, top_p: 0.85 }
       }),
       signal: controller.signal
@@ -387,10 +418,13 @@ async function callLocalQwen(options: {
       throw new Error(`Local Ollama scene planner failed with HTTP ${response.status}: ${rawResponse.slice(0, 500)}`);
     }
     const envelope = JSON.parse(rawResponse) as { response?: string; model?: string };
+    if (envelope.model && envelope.model !== options.model) {
+      throw new Error("Local Ollama scene planner returned an unexpected model.");
+    }
     if (!envelope.response) {
       throw new Error("Local Ollama scene planner returned no response text.");
     }
-    return { payload: JSON.parse(envelope.response), rawResponse, model: envelope.model || options.model };
+    return { payload: JSON.parse(envelope.response), rawResponse: JSON.stringify({ model: envelope.model, response: envelope.response }), model: envelope.model || options.model };
   } finally {
     clearTimeout(timer);
   }
@@ -438,11 +472,12 @@ export async function generatePosterScenesWithLocalQwen(options: {
     let validatedScenes: QwenSceneRecord[] | undefined;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const correction = validationError
-        ? `\n\n上一次输出被程序拒绝：${validationError}\n五个userNeed请直接使用用户任务“${taskNeedAnchors.join("；")}”，不得使用商品名“${disallowedExactUserNeeds.join("；")}”。重新生成全部5个对象，严格消除该问题，不要解释。`
+        ? `\n\n上一次输出被程序拒绝：${validationError}\n五个userNeed请直接使用用户任务“${resolveSceneTask(taskNeedAnchors)}”，不得使用商品名“${disallowedExactUserNeeds.join("；")}”。重新生成全部5个对象，严格消除该问题，不要解释。`
         : "";
       let attemptRawResponse: string | undefined;
       try {
         const result = await callLocalQwen({
+          task: resolveSceneTask(taskNeedAnchors),
           promptText: `${promptText}${correction}`,
           model,
           host: requireLocalOllamaHost(options.host || process.env.OLLAMA_HOST),
@@ -451,9 +486,20 @@ export async function generatePosterScenesWithLocalQwen(options: {
         attemptRawResponse = result.rawResponse;
         resolvedModel = result.model;
         validatedScenes = validateLocalQwenSceneRecords(result.payload, { disallowedExactUserNeeds });
+        if (validatedScenes.some((scene) => scene.userNeed !== resolveSceneTask(taskNeedAnchors))) {
+          throw new Error("Local Qwen scene changed the approved primary user task.");
+        }
+        for (const scene of validatedScenes) {
+          try {
+            assertSceneDemandCue(scene.userNeed, scene.consumerMoment, scene.environment, scene.interaction);
+          } catch (error) {
+            throw new Error(`${scene.locationConcept}（${scene.consumerMoment}）${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
         attempts.push({ attempt, rawResponse: result.rawResponse });
         break;
       } catch (error) {
+        validatedScenes = undefined;
         validationError = error instanceof Error ? error.message : String(error);
         attempts.push({ attempt, rawResponse: attemptRawResponse, error: validationError });
       }

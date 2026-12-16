@@ -86,10 +86,10 @@ const directions = Array.from({ length: 5 }, (_, roundIndex) =>
 );
 assert.equal(new Set(directions).size, 5);
 assert.ok(directions.every((text) => text.includes(MAIN_IMAGE_VISUAL_DIRECTION_VERSION)));
-assert.ok(directions.every((text) => /场景优先/.test(text)));
-assert.ok(directions.every((text) => /当前轮已经规划的用户需求/.test(text)));
-assert.ok(directions.every((text) => /人物、局部、纯商品、步骤、原理、配色和光线均由当前需求决定/.test(text)));
-assert.ok(directions.every((text) => /不得为了凑人物、步骤、科技感、纯商品感或指定色彩/.test(text)));
+assert.ok(directions.every((text) => /商品优先/.test(text)));
+assert.ok(directions.every((text) => /看得见的活动线索/.test(text)));
+assert.ok(directions.every((text) => /不为装饰改动场景/.test(text)));
+assert.ok(directions.every((text) => /不虚构效果、人物或器械/.test(text)));
 assert.ok(directions.every((text) => /禁止|不得/.test(text)));
 assert.ok(directions.every((text) => /需求裁决/.test(text)));
 assert.ok(directions.every((text) => /主标题与副标题组成同一信息组/ .test(text)));
@@ -120,7 +120,15 @@ typographyDirections.forEach((text, index) => {
   assert.match(text, /副标题/);
   assert.match(text, /卖点/);
 });
-assert.ok(typographyDirections.every((text) => /其余19张/.test(text)));
+assert.ok(typographyDirections.every(text => !/其余19张|前几张|优先卖点序号/.test(text)));
+for (let offset = 0; offset < 20; offset += 4) {
+  const group = typographyDirections.slice(offset, offset + 4);
+  for (const pattern of [/情境代入：/, /选择理由：/, /商品识别：/, /生活细节：/]) {
+    assert.equal(group.filter(text => pattern.test(text)).length, 1);
+  }
+  assert.equal(new Set(group.map(text => text.match(/用光：(.+)。只突出/)[1])).size, 4);
+  assert.ok(group.every(text => text.includes("最能回应此刻需求")));
+}
 const productionPrompt = buildMainImageProductionPrompt({
   basePromptText: "两段产品变量。地点类别：mountain。",
   roundIndex: 1,
@@ -129,26 +137,28 @@ const productionPrompt = buildMainImageProductionPrompt({
   frameContract: "固定图框安全区"
 });
 assert.match(productionPrompt, /两段产品变量/);
-assert.match(productionPrompt, /固定生成契约 single-source-product-poster-v5/);
-assert.match(productionPrompt, /用户需求、消费时刻和自然使用关系是画面决策的最高依据/);
+assert.match(productionPrompt, /固定生成契约 single-source-product-poster-v6/);
+assert.match(productionPrompt, /商品是唯一第一视觉焦点/);
 assert.match(productionPrompt, /人物、手部、使用部位、纯商品展示、步骤图、材质原理、配色、光线和道具都不是必选项/);
-assert.match(productionPrompt, /商品、人物和环境的相对大小按当前需求决定/);
+assert.match(productionPrompt, /绝不缩小或遮挡商品/);
 assert.match(productionPrompt, /强制画幅约束/);
 assert.match(productionPrompt, /单张完整海报/);
 assert.match(productionPrompt, /固定图框安全区/);
 assert.match(productionPrompt, /高山蓝、岩灰与冷杉绿/);
-assert.match(productionPrompt, /第3张采用中央产品英雄构图/);
+assert.match(productionPrompt, /中央产品英雄构图/);
 assert.throws(
   () => buildMainImageVisualDirectionContract({ roundIndex: 0, variantIndex: 0, hasFixedFrame: true, sceneText: "没有具体地点" }),
   /exactly one scene location concept/
 );
 const assetsSource = fs.readFileSync("src/autolist/main-image-assets.ts", "utf8");
 assert.match(assetsSource, /promptTextByImageIndex: promptVariants/);
-assert.match(assetsSource, /assertMainImageSetVisualQuality/);
+assert.match(assetsSource, /inspectMainImageSetVisualQuality/);
 assert.ok(
-  assetsSource.lastIndexOf("await assertMainImageSetVisualQuality") < assetsSource.lastIndexOf("finalizeProductFolders(stagedFiles"),
-  "Visual quality must pass before shop product folders are finalized."
+  assetsSource.lastIndexOf("await inspectMainImageSetVisualQuality") < assetsSource.lastIndexOf("finalizeProductFolders(stagedFiles"),
+  "Visual quality must be inspected before shop product folders are finalized."
 );
+assert.doesNotMatch(assetsSource, /await assertMainImageSetVisualQuality/);
+assert.match(assetsSource, /visual quality advisory recorded without blocking delivery/);
 const orchestratorSource = fs.readFileSync("src/autolist/orchestrator.ts", "utf8");
 assert.match(orchestratorSource, /enforceVisualQuality: true/);
 const qualityTestSource = fs.readFileSync("src/cli/main-image-quality-test.ts", "utf8");

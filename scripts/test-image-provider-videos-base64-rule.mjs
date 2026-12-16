@@ -1327,6 +1327,30 @@ writeSimpleWordDocument(unsafeRestartPromptFile, unsafeRestartPromptParagraphs);
 for (const shop of getShopSpecs()) {
   fs.mkdirSync(path.join(unsafeRestartShopRoot, `${shop.shopCode}${shop.watermarkText}`), { recursive: true });
 }
+// A late invalid scene must fail before even the first paid request.
+{
+  const badWord = path.join(unsafeRestartRoot, "invalid-last.docx");
+  writeSimpleWordDocument(badWord, ["selling points", "missing location"]);
+  const before = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => { calls++; throw new Error("unexpected transport"); };
+    await assert.rejects(generateMainImageAssets({
+      runtimeDir: path.join(unsafeRestartRoot, "late-invalid"), taskId: "plan-test",
+      shopRootDir: unsafeRestartShopRoot, sourceImagePath: unsafeRestartSourceImage,
+      sellingPointText: "test product", brandedGenericName: "test product",
+      wordFiles: [...Array(4).fill(unsafeRestartPromptFile), badWord],
+      imageGenerationProvider: "openai-compatible", imageGenerationConfigFile: unsafeRestartConfigFile,
+      mainImageExpectedCount: 4, mainImageCountStrategy: "exact", promptCount: 5,
+      shopCodes: getShopSpecs().map(shop => shop.shopCode), imagesPerShop: 1,
+      feishuRecordId: "plan-record", feishuBatchFingerprint: "plan-batch",
+      paidImageSubmissionLedgerDir: unsafeRestartLedgerRoot, simulateOnly: false
+    }), /exactly one scene location concept/);
+    assert.equal(calls, 0);
+  } finally {
+    globalThis.fetch = before;
+  }
+}
 const unsafeRestartLedger = initializePaidImageProductLedger({
   rootDir: unsafeRestartLedgerRoot,
   batchFingerprint: "unsafe-restart-batch",

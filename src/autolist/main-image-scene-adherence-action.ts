@@ -24,13 +24,14 @@ const RESPONSE_SCHEMA = {
     environmentMatch: { type: "boolean" },
     interactionMatch: { type: "boolean" },
     productVisible: { type: "boolean" },
+    productDominant: { type: "boolean" },
     brandFrameClear: { type: "boolean" },
     brandFrameBreathingRoom: { type: "boolean" },
     observedLocationConcept: { type: "string", enum: SCENE_LOCATION_CONCEPTS },
     observedScene: { type: "string" },
     reasons: { type: "array", items: { type: "string" }, minItems: 1 }
   },
-  required: ["needMatch", "environmentMatch", "interactionMatch", "productVisible", "brandFrameClear", "brandFrameBreathingRoom", "observedLocationConcept", "observedScene", "reasons"],
+  required: ["needMatch", "environmentMatch", "interactionMatch", "productVisible", "productDominant", "brandFrameClear", "brandFrameBreathingRoom", "observedLocationConcept", "observedScene", "reasons"],
   additionalProperties: false
 } as const;
 
@@ -98,6 +99,7 @@ async function inspectOne(options: {
     const prompt = [
       "你是电商主图验收员。只根据画面中真实可见的环境、人物、动作、商品和固定品牌框判断，不要因为海报文字提到了某个卖点就判定场景匹配。",
       `目标场景：${options.scenePrompt}`,
+      "productDominant：按手机缩略图第一眼判断，商品组是否在前景最醒目。若人脸、场景、标题或装饰先于包装吸引注意，即使包装清晰完整也判false，reasons指出抢眼元素。",
       "needMatch：画面是否让用户直观看懂目标用户需求；environmentMatch：主要环境是否符合目标消费时刻；interactionMatch：人物/商品关系是否符合，若目标允许可选人物而画面用清楚的纯商品场景表达同一需求，可判 true；productVisible：参考商品组是否完整清晰；brandFrameClear：左上固定品牌框是否完整且未被标题或装饰遮挡；brandFrameBreathingRoom：左上横向0%–68%、纵向0%–13%是否只有固定品牌框、低细节背景与自然光影，并且主标题任何笔画都从纵向14%以下开始。只要标题、副标题、商品、人物、图标、色块边缘或高对比装饰进入该区域就必须判 false。",
       breathingAuditAvailable
         ? "brandFrameBreathingRoom由独立的顶部裁片验收覆盖；本轮仍按完整JSON结构先返回一个布尔值。"

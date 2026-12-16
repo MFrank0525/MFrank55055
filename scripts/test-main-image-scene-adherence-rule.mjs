@@ -65,6 +65,7 @@ const acceptedPayload = validateMainImageSceneAdherencePayload({
   environmentMatch: true,
   interactionMatch: false,
   productVisible: true,
+  productDominant: true,
   brandFrameClear: true,
   brandFrameBreathingRoom: true,
   observedLocationConcept: "sports",
@@ -85,6 +86,7 @@ assert.doesNotThrow(() => assertMainImageSceneAdherenceReport({
   items: [acceptedItem]
 }));
 assert.equal(isMainImageSceneAdherenceAccepted(acceptedItem), true);
+assert.equal(isMainImageSceneAdherenceAccepted({ ...acceptedItem, productVisible: true, productDominant: false }), false);
 assert.equal(isMainImageSceneAdherenceAccepted({ ...acceptedItem, observedLocationConcept: "beach" }), false);
 assert.equal(isMainImageSceneAdherenceAccepted({ ...acceptedItem, brandFrameBreathingRoom: false }), false);
 assert.throws(() => assertMainImageSceneAdherenceReport({
@@ -113,6 +115,7 @@ assert.throws(() => validateMainImageSceneAdherencePayload({
   environmentMatch: true,
   interactionMatch: true,
   productVisible: true,
+  productDominant: true,
   brandFrameClear: true,
   brandFrameBreathingRoom: true,
   observedLocationConcept: "outdoor",
@@ -124,6 +127,7 @@ assert.throws(() => validateMainImageSceneAdherencePayload({
   environmentMatch: true,
   interactionMatch: true,
   productVisible: true,
+  productDominant: true,
   brandFrameClear: true,
   observedLocationConcept: "sports",
   observedScene: "网球场",
@@ -145,11 +149,13 @@ assert.doesNotMatch(sceneActionSource, /think:\s*false/);
 assert.doesNotMatch(sceneActionSource, /fetch\(`\$\{options\.host\}\/api\/chat`/);
 
 const assetsSource = fs.readFileSync("src/autolist/main-image-assets.ts", "utf8");
-assert.match(assetsSource, /await assertMainImageSceneAdherence/);
+assert.match(assetsSource, /await inspectMainImageSceneAdherence/);
 assert.ok(
-  assetsSource.lastIndexOf("await assertMainImageSceneAdherence") < assetsSource.lastIndexOf("finalizeProductFolders(stagedFiles"),
-  "Local vision scene adherence must pass before shop product folders are finalized."
+  assetsSource.lastIndexOf("await inspectMainImageSceneAdherence") < assetsSource.lastIndexOf("finalizeProductFolders(stagedFiles"),
+  "Local vision scene adherence must be inspected before shop product folders are finalized."
 );
+assert.doesNotMatch(assetsSource, /await assertMainImageSceneAdherence/);
+assert.match(assetsSource, /scene adherence advisory recorded without blocking delivery/);
 const plannerSource = fs.readFileSync("src/autolist/qwen-scene-planner.ts", "utf8");
 assert.match(plannerSource, /requireLocalOllamaHost/);
 const doctorSource = fs.readFileSync("src/cli/doctor.ts", "utf8");

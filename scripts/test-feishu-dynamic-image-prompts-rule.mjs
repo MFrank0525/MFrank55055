@@ -40,14 +40,14 @@ const modelPrompt = buildMainImageProductionPrompt({
   variantIndex: 0,
   hasFixedFrame: false
 });
-assert.match(modelPrompt, /固定生成契约 single-source-product-poster-v5/);
+assert.match(modelPrompt, /固定生成契约 single-source-product-poster-v6/);
 assert.match(modelPrompt, /主标题必须采用清晰可读的定制艺术字/);
-assert.match(modelPrompt, /副标题使用与主标题呼应的丝带、弧形色块/);
+assert.match(modelPrompt, /副标题小一级，卖点再小一级/);
 assert.match(modelPrompt, /每条卖点配一个与内容直接相关/);
-assert.match(modelPrompt, /用户需求、消费时刻和自然使用关系是画面决策的最高依据/);
+assert.match(modelPrompt, /商品是唯一第一视觉焦点/);
 assert.match(modelPrompt, /人物、手部、使用部位、纯商品展示、步骤图、材质原理、配色、光线和道具都不是必选项/);
-assert.match(modelPrompt, /适合什么需求、为什么这个场景与自己有关/);
-assert.match(modelPrompt, /商品、人物和环境的相对大小按当前需求决定/);
+assert.match(modelPrompt, /第一眼认出商品，第二眼读主标题/);
+assert.match(modelPrompt, /绝不缩小或遮挡商品/);
 assert.match(modelPrompt, /已审核产品文案｜随产品变化/);
 assert.match(modelPrompt, /当前轮产品场景｜随产品和轮次变化/);
 assert.match(modelPrompt, /主标题：唇部干燥护理/);
@@ -66,4 +66,4 @@ assert.match(
 assert.equal(modelPrompt.includes("主图输出文字护栏"), false);
 assert.equal(modelPrompt.includes("正向提示词"), false);
 assert.equal(modelPrompt.includes("反向提示词"), false);
-assert.equal(modelPrompt.includes("本轮第1张"), true);
+assert.match(modelPrompt, /情境代入：平视中景/);

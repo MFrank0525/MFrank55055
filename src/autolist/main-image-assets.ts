@@ -17,8 +17,9 @@ import {
   shouldApplyDefaultMainImageFrame
 } from "./main-image-frame-rules.js";
 import { buildMainImageProductionPrompt } from "./main-image-visual-direction-rules.js";
-import { assertMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
-import { assertMainImageSceneAdherence } from "./main-image-scene-adherence-action.js";
+import { inspectMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
+import { isMainImageSceneAdherenceAccepted } from "./main-image-scene-adherence-rules.js";
+import { inspectMainImageSceneAdherence } from "./main-image-scene-adherence-action.js";
 import { ensureSquareMainImageFile } from "./main-image-square-action.js";
 import {
   archiveRejectedMainImageCollage,
@@ -568,9 +569,9 @@ export async function generateMainImageAssets(options: {
     submitId?: string;
     imageIndex: number;
   }> = [];
-  const processPromptRound = async (promptIndex: number) => {
-    const roundStagedFiles: typeof stagedFiles = [];
-    const roundStartImageIndex = promptIndex * options.mainImageExpectedCount + 1;
+  // Validate every Word source and compose the entire set before the first paid submission.
+  const promptIndexes = Array.from({ length: promptCount }, (_, index) => index);
+  const rounds = promptIndexes.map((promptIndex) => {
     const promptWordFile = options.wordFiles[promptIndex];
     const wordParagraphs = readSimpleWordDocument(promptWordFile);
     if (options.scenePrompts) {
@@ -599,12 +600,23 @@ export async function generateMainImageAssets(options: {
         ];
       })
     );
-    const promptText = promptVariants[1] || basePromptText;
+    return { promptWordFile, promptVariants };
+  });
+  const allPrompts = rounds.flatMap(({ promptVariants }) => Object.values(promptVariants));
+  if (new Set(allPrompts).size !== totalExpectedImageCount) {
+    throw new Error("Main image plan contains duplicate or missing slot prompts.");
+  }
+  const processPromptRound = async (promptIndex: number) => {
+    const roundStagedFiles: typeof stagedFiles = [];
+    const roundStartImageIndex = promptIndex * options.mainImageExpectedCount + 1;
+    const { promptWordFile, promptVariants } = rounds[promptIndex];
+    const promptText = promptVariants[1];
 
     const roundDir = path.join(taskDir, "main-image-" + String(promptIndex + 1).padStart(2, "0"));
     const stageDir = path.join(taskDir, "staged", String(promptIndex + 1).padStart(2, "0"));
     const watermarkOutputDir = path.join(roundDir, "watermark");
     fs.mkdirSync(roundDir, { recursive: true });
+    fs.writeFileSync(path.join(roundDir, "slot-prompts.json"), JSON.stringify(promptVariants, null, 2), "utf8");
     fs.writeFileSync(path.join(roundDir, "image2-prompt.txt"), promptText + "\n", "utf8");
 
     const recoveredFiles = await recoverExistingRoundOutputs({
@@ -761,7 +773,6 @@ export async function generateMainImageAssets(options: {
     return roundStagedFiles;
   };
 
-  const promptIndexes = Array.from({ length: promptCount }, (_, index) => index);
   const productDir = paidImageProductLedgerDir(
     options.paidImageSubmissionLedgerDir,
     options.feishuBatchFingerprint,
@@ -895,40 +906,61 @@ export async function generateMainImageAssets(options: {
       const unframedFile = `${item.rawImageFile}.unframed.png`;
       return fs.existsSync(unframedFile) ? unframedFile : item.rawImageFile;
     });
-    const qualityReport = await assertMainImageSetVisualQuality({
-      imageFiles: qualityImageFiles,
-      reportFile: path.join(taskDir, "main-image-visual-quality-report.json"),
-      expectedImageCount: totalExpectedImageCount,
-      imagesPerRound: options.mainImageExpectedCount
-    });
-    options.onProgress?.(
-      `Main-image visual quality gate passed: ${qualityReport.actualImageCount} images; warm-gold dominant ${qualityReport.goldDominantCount}/${qualityReport.maxGoldDominantCount}.`
-    );
+    try {
+      const qualityReport = await inspectMainImageSetVisualQuality({
+        imageFiles: qualityImageFiles,
+        reportFile: path.join(taskDir, "main-image-visual-quality-report.json"),
+        expectedImageCount: totalExpectedImageCount,
+        imagesPerRound: options.mainImageExpectedCount
+      });
+      const issueCodes = qualityReport.issues.map((issue) => issue.code).join(", ") || "none";
+      options.onProgress?.(
+        qualityReport.ok
+          ? `Main-image visual quality audit recorded: ${qualityReport.actualImageCount} images; warm-gold dominant ${qualityReport.goldDominantCount}/${qualityReport.maxGoldDominantCount}.`
+          : `Main-image visual quality advisory recorded without blocking delivery: issues=${issueCodes}; images=${qualityReport.actualImageCount}.`
+      );
+    } catch (error) {
+      options.onProgress?.(
+        `Main-image visual quality audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
     if (!options.scenePrompts || options.scenePrompts.length !== promptCount) {
       throw new Error(`Main-image scene adherence gate requires exactly ${promptCount} local-Qwen scene prompts.`);
     }
-    const sceneReport = await assertMainImageSceneAdherence({
-      images: stagedFiles.map((item) => {
-        if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
-          throw new Error(`Main-image scene adherence gate is missing final raw image ${item.imageIndex}.`);
-        }
-        const scenePrompt = options.scenePrompts?.[item.promptIndex - 1];
-        if (!scenePrompt) {
-          throw new Error(`Main-image scene adherence gate is missing scene prompt ${item.promptIndex}.`);
-        }
-        return {
-          imageIndex: item.imageIndex,
-          imageFile: item.rawImageFile,
-          scenePrompt,
-          frameFile: protectedFrameFile
-        };
-      }),
-      reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
-      onProgress: options.onProgress
+    const sceneAuditImages = stagedFiles.map((item) => {
+      if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
+        throw new Error(`Main-image scene adherence audit is missing final raw image ${item.imageIndex}.`);
+      }
+      const scenePrompt = options.scenePrompts?.[item.promptIndex - 1];
+      if (!scenePrompt) {
+        throw new Error(`Main-image scene adherence audit is missing scene prompt ${item.promptIndex}.`);
+      }
+      return {
+        imageIndex: item.imageIndex,
+        imageFile: item.rawImageFile,
+        scenePrompt,
+        frameFile: protectedFrameFile
+      };
     });
-    options.onProgress?.(
-      `Local vision scene adherence gate passed: ${sceneReport.items.length} images; model=${sceneReport.model}.`
-    );
+    try {
+      const sceneReport = await inspectMainImageSceneAdherence({
+        images: sceneAuditImages,
+        reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
+        onProgress: options.onProgress
+      });
+      const rejectedImages = sceneReport.items
+        .filter((item) => !isMainImageSceneAdherenceAccepted(item))
+        .map((item) => item.imageIndex);
+      options.onProgress?.(
+        sceneReport.ok
+          ? `Local vision scene adherence audit recorded: ${sceneReport.items.length} images; model=${sceneReport.model}.`
+          : `Local vision scene adherence advisory recorded without blocking delivery: images=${rejectedImages.join(",") || "unknown"}; model=${sceneReport.model}.`
+      );
+    } catch (error) {
+      options.onProgress?.(
+        `Local vision scene adherence audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   return {

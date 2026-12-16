@@ -184,4 +184,22 @@ assert.doesNotThrow(() => validateLocalQwenSceneRecords({ scenes: records.map((i
 assert.throws(() => validateScenePlanArtifact({ prompts, promptCount: 5, plannerModel: LOCAL_QWEN_SCENE_MODEL, plannerVersion: LOCAL_QWEN_SCENE_PLANNER_VERSION, sellingPointDigest: "old", expectedSellingPointDigest: digest }), /lineage/);
 assert.throws(() => validateScenePlanArtifact({ prompts, promptCount: 5, plannerModel: "other", plannerVersion: LOCAL_QWEN_SCENE_PLANNER_VERSION, sellingPointDigest: digest, expectedSellingPointDigest: digest }), /model must be/);
 
+const { assertSceneDemandCue } = await import("../dist/src/autolist/scene-demand-rules.js");
+assert.doesNotMatch(plannerPrompt, /核心卖点：|主标题：|副标题：|leadPoint/);
+assert.throws(() => assertSceneDemandCue("颈椎护理", "驾车穿行高架", "午后车内", "闭目养神，肩背舒展"), /驾驶/);
+assert.throws(() => assertSceneDemandCue("颈椎护理", "午后休闲", "茶室窗前", "抬手端杯"), /缺少可见购买动机/);
+assert.doesNotThrow(() => assertSceneDemandCue("颈椎护理", "长时间伏案", "午后工位", "抬头看向窗外"));
+assert.throws(() => assertSceneDemandCue("日常防晒", "夕阳下", "海边日光浴", "面朝太阳"), /白天/);
+for (const [key, value, pattern] of [
+  ["consumerMoment", "Workday afternoon facing a computer", /Chinese/],
+  ["interaction", "侧身佩戴颈托", /equipment/],
+  ["interaction", "主标题放在左边", /without copy/],
+  ["environment", "卧室床边浴室镜前", /bedroom/]
+]) {
+  assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((r, i) => i === 1 ? { ...r, [key]: value } : r) }), pattern);
+}
+assert.match(plannerPrompt, /商品是第一视觉焦点/);
+assert.throws(() => assertSceneDemandCue("颈椎护理", "低头读书", "工位", "人脸特写"), /抢占主体/);
+const winter = buildLocalQwenScenePlannerPrompt({userCognitionName:"皲裂护理软膏", sellingPointText:sellingPointText.replace("唇部干燥护理","冻疮膏").replace("日常清爽润护","凡士林+羊毛脂")});
+assert.doesNotMatch(winter, /凡士林|羊毛脂/);
 console.log("local Qwen scene planner rule passed");

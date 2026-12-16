@@ -6,7 +6,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_VISION_MODEL = "qwen3-vl:8b-instruct";
-export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-instruct-frame-clearance-audit-v6";
+export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-instruct-product-focus-audit-v7";
 
 export interface MainImageSceneAdherenceItem {
   imageIndex: number;
@@ -17,6 +17,7 @@ export interface MainImageSceneAdherenceItem {
   environmentMatch: boolean;
   interactionMatch: boolean;
   productVisible: boolean;
+  productDominant: boolean;
   brandFrameClear: boolean;
   brandFrameBreathingRoom: boolean;
   observedLocationConcept: SceneLocationConcept;
@@ -34,7 +35,7 @@ export interface MainImageSceneAdherenceReport {
 export function validateMainImageSceneAdherencePayload(value: unknown): Omit<MainImageSceneAdherenceItem, "imageIndex" | "imageFile" | "scenePrompt" | "model"> {
   const item = value as Record<string, unknown> | null;
   if (!item) throw new Error("Local vision scene audit returned no JSON object.");
-  for (const field of ["needMatch", "environmentMatch", "interactionMatch", "productVisible", "brandFrameClear", "brandFrameBreathingRoom"] as const) {
+  for (const field of ["needMatch", "environmentMatch", "interactionMatch", "productVisible", "productDominant", "brandFrameClear", "brandFrameBreathingRoom"] as const) {
     if (typeof item[field] !== "boolean") {
       throw new Error(`Local vision scene audit field ${field} must be boolean.`);
     }
@@ -54,6 +55,7 @@ export function validateMainImageSceneAdherencePayload(value: unknown): Omit<Mai
     environmentMatch: item.environmentMatch as boolean,
     interactionMatch: item.interactionMatch as boolean,
     productVisible: item.productVisible as boolean,
+    productDominant: item.productDominant as boolean,
     brandFrameClear: item.brandFrameClear as boolean,
     brandFrameBreathingRoom: item.brandFrameBreathingRoom as boolean,
     observedLocationConcept: item.observedLocationConcept,
@@ -69,6 +71,7 @@ export function isMainImageSceneAdherenceAccepted(item: MainImageSceneAdherenceI
   );
   return item.needMatch
     && item.environmentMatch
+    && item.productDominant
     && item.productVisible
     && item.brandFrameClear
     && item.brandFrameBreathingRoom
