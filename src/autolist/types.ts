@@ -96,6 +96,7 @@ export interface SellingPointArtifact {
 }
 
 export interface ScenePlanArtifact {
+  caseId?: string;
   artifactFile: string;
   promptFile: string;
   rawFile: string;

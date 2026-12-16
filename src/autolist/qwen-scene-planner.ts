@@ -1,3 +1,6 @@
+import { eligible, chooseFive, ratePool, reviewPrompt, reviewSchema, type RatedScene } from "./scene-selection-rules.js";
+import { loadRanker } from "./scene-training.js";
+import { library, recall, saveCase, digest } from "./scene-learning.js";
 import { assertSceneDemandCue, sceneDemandBrief, SCENE_SUPPORT_BRIEF } from "./scene-demand-rules.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +19,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_SCENE_MODEL = "qwen3.6:35b-a3b";
-export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v15";
+export const LOCAL_QWEN_SCENE_PLANNER_VERSION = "local-qwen-need-matched-scenes-v17";
 
 export interface FeishuPosterPromptBatchValidationError {
   recordId: string;
@@ -57,7 +60,7 @@ export function validateFeishuPosterPromptBatch(records: FeishuProductRecord[]):
   };
 }
 
-interface QwenSceneRecord {
+export interface QwenSceneRecord {
   locationConcept: SceneLocationConcept;
   userNeed: string;
   consumerMoment: string;
@@ -153,7 +156,7 @@ const FORBIDDEN_SCENE_TERMS = [
   "其他产品", "其他商品", "其他护理品", "其他药品", "可读文字", "广告牌", "标签文字"
 ] as const;
 
-function sceneSchema(task: string) {
+function sceneSchema(task: string, locations: readonly SceneLocationConcept[]) {
   return {
     type: "object",
     properties: {
@@ -164,7 +167,7 @@ function sceneSchema(task: string) {
         items: {
           type: "object",
           properties: {
-            locationConcept: { type: "string", enum: SCENE_LOCATION_CONCEPTS },
+            locationConcept: { type: "string", enum: locations },
             userNeed: { type: "string", enum: [task] },
             consumerMoment: { type: "string", minLength: 4, maxLength: 80 },
             environment: { type: "string", minLength: 4, maxLength: 80 },
@@ -268,7 +271,7 @@ export function buildLocalQwenScenePlannerPrompt(input: {
     "官方正品、无菌型、器械等级、成分、技术和包装特点属于信任证据或产品特征，不得单独当成userNeed。不要把5条卖点机械改写成5个需求；允许多个场景服务同一个核心需求，只要消费时刻真实且不同。",
     "不得把创面相关卖点外推成术后、医院或患者场景，也不得从无菌、防晒、护理等词外推抵御细菌、治疗、即时安抚、医疗级认证或其他未逐字提供的效果。interaction只描述画面中可见的活动线索和环境关系，不写协同作用、持续连接、标准配置等抽象功效结论。",
     "不得描述或猜测包装形态、瓶管盒罐、容器、标签、颜色、规格、成分、适用人群、治疗结果、医院医生、前后对比、其他商品或任何新增文字。",
-    "consumerMoment只回答何时、何地发生消费需求，不写商品接触动作、包装结构或身体异常；interaction只写活动暂停时环境物件的位置或人物自然姿态，不展示商品使用过程，不出现贴敷、涂抹、颈托、护具等器械，不描写商品放在哪里，商品位置交由构图决定，不写拿、握、托、按、挤、喷、开盖、取用等具体包装动作。",
+    "consumerMoment只回答何时、何地发生消费需求，不写商品接触动作、包装结构或身体异常；interaction写对环境变化的自然反应，禁止仅以垂手、悬停、端坐等无关姿态代替反应，不展示商品使用过程，不出现贴敷、涂抹、颈托、护具等器械，不描写商品放在哪里，商品位置交由构图决定，不写拿、握、托、按、挤、喷、开盖、取用等具体包装动作。",
     "人物、手部、使用部位、纯商品、步骤、材质原理、配色和光线都只是可选表现手段；只在能更准确解释当前userNeed和consumerMoment时使用，禁止为了凑固定模板强加。",
     "userNeed和consumerMoment使用积极的任务表达，不用红肿、疼痛、焦虑等身体异常或痛苦来制造需求；不得呈现伤口、治疗过程、使用前后对比或夸大结果。",
     "五个场景的时间、地点或互动方式必须形成有意义的差异；多个场景可以服务同一核心需求，但必须对应不同的真实消费时刻，而不是换背景重复摆拍。",
@@ -279,13 +282,12 @@ export function buildLocalQwenScenePlannerPrompt(input: {
   ].join("\n");
 }
 
-export function validateLocalQwenSceneRecords(
-  value: unknown,
-  options: QwenSceneValidationOptions = {}
+function validateRecords(
+  value: unknown, options: QwenSceneValidationOptions, count: 1 | 5
 ): QwenSceneRecord[] {
   const scenes = (value as { scenes?: unknown[] } | null)?.scenes;
-  if (!Array.isArray(scenes) || scenes.length !== 5) {
-    throw new Error(`Local Qwen must return exactly 5 scene records, got ${Array.isArray(scenes) ? scenes.length : 0}.`);
+  if (!Array.isArray(scenes) || scenes.length !== count) {
+    throw new Error(`Local Qwen must return exactly ${count} scene records, got ${Array.isArray(scenes) ? scenes.length : 0}.`);
   }
   const normalized = scenes.map((scene, index) => {
     const item = scene as Partial<QwenSceneRecord>;
@@ -323,7 +325,7 @@ export function validateLocalQwenSceneRecords(
     }
   });
   for (const key of ["consumerMoment", "environment", "interaction"] as const) {
-    if (new Set(normalized.map((scene) => scene[key])).size !== 5) {
+    if (new Set(normalized.map((scene) => scene[key])).size !== count) {
       throw new Error(`Local Qwen scene records must use 5 distinct ${key} values.`);
     }
   }
@@ -332,7 +334,7 @@ export function validateLocalQwenSceneRecords(
     let sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
     let locationConcepts = classifySceneLocationConcepts(sceneText);
     if (locationConcepts.length === 0) {
-      scene.environment = `${scene.environment}，${SCENE_LOCATION_CANONICAL_CUES[scene.locationConcept]}`;
+      scene.environment = `${scene.environment.replace(/[。，]+$/u, "")}，${SCENE_LOCATION_CANONICAL_CUES[scene.locationConcept]}`;
       sceneText = `${scene.consumerMoment}${scene.environment}${scene.interaction}`;
       locationConcepts = classifySceneLocationConcepts(sceneText);
     }
@@ -357,6 +359,10 @@ export function validateLocalQwenSceneRecords(
     usedLocationGroups.set(locationConcept, index + 1);
   });
   return normalized;
+}
+
+export function validateLocalQwenSceneRecords(value: unknown, options: QwenSceneValidationOptions = {}) {
+  return validateRecords(value, options, 5);
 }
 
 export function buildBoundedSceneClauses(input: {
@@ -391,7 +397,8 @@ function simulatedSceneRecords(): QwenSceneRecord[] {
 
 async function callLocalQwen(options: {
   promptText: string;
-  task: string;
+  format: object;
+  think: boolean;
   model: string;
   host: string;
   timeoutMs: number;
@@ -401,15 +408,15 @@ async function callLocalQwen(options: {
   try {
     const host = requireLocalOllamaHost(options.host);
     const response = await fetch(`${host}/api/generate`, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         model: options.model,
         prompt: options.promptText,
         stream: false,
-        think: true,
-        format: sceneSchema(options.task),
-        options: { temperature: 0.35, top_p: 0.85 }
+        think: options.think,
+        format: options.format,
+        options: { temperature: 0.35, top_p: 0.85, num_predict: options.think ? 8192 : 3072 }
       }),
       signal: controller.signal
     });
@@ -417,10 +424,11 @@ async function callLocalQwen(options: {
     if (!response.ok) {
       throw new Error(`Local Ollama scene planner failed with HTTP ${response.status}: ${rawResponse.slice(0, 500)}`);
     }
-    const envelope = JSON.parse(rawResponse) as { response?: string; model?: string };
+    const envelope = JSON.parse(rawResponse) as { response?: string; model?: string; done_reason?: string };
     if (envelope.model && envelope.model !== options.model) {
       throw new Error("Local Ollama scene planner returned an unexpected model.");
     }
+    if (envelope.done_reason === "length") throw new SyntaxError("Incomplete model output");
     if (!envelope.response) {
       throw new Error("Local Ollama scene planner returned no response text.");
     }
@@ -433,6 +441,9 @@ async function callLocalQwen(options: {
 export async function generatePosterScenesWithLocalQwen(options: {
   runtimeDir: string;
   taskId: string;
+  batch?: string;
+  record?: string;
+  learningRoot?: string;
   sellingPointText: string;
   userCognitionName?: string;
   brandedGenericName?: string;
@@ -463,53 +474,91 @@ export async function generatePosterScenesWithLocalQwen(options: {
   let scenes: QwenSceneRecord[];
   let rawResponse: string;
   let resolvedModel = model;
+  let caseId: string | undefined;
   if (options.simulateOnly) {
     scenes = validateLocalQwenSceneRecords({ scenes: simulatedSceneRecords() }, { disallowedExactUserNeeds });
     rawResponse = JSON.stringify({ simulated: true, model, scenes }, null, 2);
   } else {
-    const attempts: Array<{ attempt: number; rawResponse?: string; error?: string }> = [];
-    let validationError = "";
-    let validatedScenes: QwenSceneRecord[] | undefined;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const correction = validationError
-        ? `\n\n上一次输出被程序拒绝：${validationError}\n五个userNeed请直接使用用户任务“${resolveSceneTask(taskNeedAnchors)}”，不得使用商品名“${disallowedExactUserNeeds.join("；")}”。重新生成全部5个对象，严格消除该问题，不要解释。`
-        : "";
-      let attemptRawResponse: string | undefined;
+    if (model !== LOCAL_QWEN_SCENE_MODEL) throw new Error("Unexpected local scene planner model");
+    const task = resolveSceneTask(taskNeedAnchors);
+    const root = options.learningRoot || library;
+    const ranker = process.env.SCENE_RANKER_ID;
+    const rank = loadRanker(root, LOCAL_QWEN_SCENE_PLANNER_VERSION, ranker);
+    const memory = recall(root, task, LOCAL_QWEN_SCENE_PLANNER_VERSION);
+    const call = (prompt: string, format: object, think: boolean) => callLocalQwen({
+      promptText: prompt, format, think, model, host: requireLocalOllamaHost(options.host || process.env.OLLAMA_HOST),
+      timeoutMs: 10 * 60_000
+    });
+    const attempts: object[] = [], rejected: string[] = [];
+    const pool: Record<string, QwenSceneRecord> = {};
+    const directions = ["最常见、最容易认出的真实生活时刻", "容易被忽略但强相关的具体活动节点", "动作与环境有鲜明区别的自然瞬间"];
+    let reviewed: RatedScene[] = [], selected: RatedScene[] = [];
+    for (let round = 0; round < 5; round++) {
+      const covered = new Set(reviewed.filter(eligible).map(r => r.scene.locationConcept));
+      const missing = SCENE_LOCATION_CONCEPTS.filter(location => !covered.has(location));
+      const locations = missing.length >= 5 ? missing : SCENE_LOCATION_CONCEPTS;
+      const previous = Object.values(pool).map(s => s.consumerMoment);
+      const request = [promptText, memory, directions[round] || "纠错补选：优先补充缺少的地点和明显的购买动机。",
+        "本轮仅从以下地点选择五个不同类别：" + locations.join("、"),
+        "不要重复这些活动：" + JSON.stringify(previous),
+        "互动必须是对环境诱因的自然反应，删除需求标签后，动作和环境仍要能解释购买时机。只写相机能拍到的细节，借衣角、光影等间接表现风和日照，禁止用肉眼看见气流或紫外线。不能只靠准备、希望、感受、期待等心理描述。车辆须已停稳，不能让驾驶人分心。每条都要符合：" + sceneDemandBrief(task),
+        "前轮问题（不得按建议添加病变或使用过程）：" + JSON.stringify(rejected.slice(-4))].filter(Boolean).join("\n");
       try {
-        const result = await callLocalQwen({
-          task: resolveSceneTask(taskNeedAnchors),
-          promptText: `${promptText}${correction}`,
-          model,
-          host: requireLocalOllamaHost(options.host || process.env.OLLAMA_HOST),
-          timeoutMs: 10 * 60_000
-        });
-        attemptRawResponse = result.rawResponse;
+        const result = await call(request, sceneSchema(task, locations), round === 0);
         resolvedModel = result.model;
-        validatedScenes = validateLocalQwenSceneRecords(result.payload, { disallowedExactUserNeeds });
-        if (validatedScenes.some((scene) => scene.userNeed !== resolveSceneTask(taskNeedAnchors))) {
-          throw new Error("Local Qwen scene changed the approved primary user task.");
-        }
-        for (const scene of validatedScenes) {
+        attempts.push({ round, request, rawResponse: result.rawResponse });
+        const values = (result.payload as {scenes: unknown[]}).scenes;
+        if (!Array.isArray(values) || values.length !== 5) throw new Error("Expected five candidates");
+        for (const value of values) {
           try {
-            assertSceneDemandCue(scene.userNeed, scene.consumerMoment, scene.environment, scene.interaction);
-          } catch (error) {
-            throw new Error(`${scene.locationConcept}（${scene.consumerMoment}）${error instanceof Error ? error.message : String(error)}`);
+            const [s] = validateRecords({scenes:[value]}, {disallowedExactUserNeeds}, 1);
+            if (s.userNeed !== task) throw new Error("用户任务偏移");
+            assertSceneDemandCue(task, s.consumerMoment, s.environment, s.interaction);
+            if (Object.values(pool).some(o => o.consumerMoment === s.consumerMoment && o.interaction === s.interaction)) {
+              throw new Error("重复活动与动作");
+            }
+            const id = "s" + (Object.keys(pool).length + 1);
+            pool[id] = s;
+          } catch (error) { rejected.push(error instanceof Error ? error.message : String(error)); }
+        }
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && !(error instanceof Error && error.message === "Expected five candidates")) throw error;
+        rejected.push("JSON结构不完整");
+      }
+      if (round < 2) continue;
+      const pending = Object.fromEntries(Object.entries(pool).filter(([id]) => !reviewed.some(r => r.id === id)));
+      if (Object.keys(pending).length && Object.keys(pool).length >= 5) {
+        const assess = async (items: Record<string,QwenSceneRecord>) => {
+          const prompt = reviewPrompt(productName, task, items);
+          const result = await call(prompt, reviewSchema(Object.keys(items)), false);
+          attempts.push({ review: result.rawResponse, prompt });
+          return ratePool(items, result.payload);
+        };
+        try {
+          reviewed.push(...await assess(pending));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          const entries = Object.entries(pending);
+          for (let start = 0; start < entries.length; start += 5) {
+            const group = Object.fromEntries(entries.slice(start, start + 5));
+            reviewed.push(...await assess(group));
           }
         }
-        attempts.push({ attempt, rawResponse: result.rawResponse });
-        break;
-      } catch (error) {
-        validatedScenes = undefined;
-        validationError = error instanceof Error ? error.message : String(error);
-        attempts.push({ attempt, rawResponse: attemptRawResponse, error: validationError });
+        selected = chooseFive(reviewed, rank);
+        if (selected.length === 5) break;
+        rejected.push("缺少五个合格的不同地点。请补充有明确需求诱因和自然反应的场景，保留前景空间。");
       }
     }
-    if (!validatedScenes) {
-      fs.writeFileSync(rawFile, `${JSON.stringify({ model, attempts }, null, 2)}\n`, "utf8");
-      throw new Error(`Local Qwen scene planning failed after 3 bounded attempts: ${validationError}`);
-    }
-    scenes = validatedScenes;
-    rawResponse = JSON.stringify({ model: resolvedModel, attempts }, null, 2);
+    rawResponse = JSON.stringify({ model, attempts, rejected, reviewed }, null, 2);
+    fs.writeFileSync(rawFile, rawResponse, "utf8");
+    caseId = saveCase(root, {product:productName, task, version: LOCAL_QWEN_SCENE_PLANNER_VERSION,
+      model, ranker, prompt:promptText, batch:options.batch, record:options.record, taskId:options.taskId,
+      promptHash: selected.length === 5 ? digest(JSON.stringify(buildBoundedSceneClauses({
+        scenes:selected.map(x => x.scene), productName
+      }))) : "",
+      revision:sellingPointDigest, reviewed, selected:selected.map(x => x.id), rejected});
+    if (selected.length !== 5) throw new Error(`No five distinct qualified scenes after review. Case ${caseId}`);
+    scenes = validateLocalQwenSceneRecords({scenes:selected.map(r => r.scene)}, {disallowedExactUserNeeds});
   }
   const prompts = buildBoundedSceneClauses({ scenes, productName });
   fs.writeFileSync(rawFile, `${rawResponse}\n`, "utf8");
@@ -518,6 +567,7 @@ export async function generatePosterScenesWithLocalQwen(options: {
   fs.writeFileSync(
     artifactFile,
     `${JSON.stringify({
+      caseId,
       plannerModel: resolvedModel,
       plannerVersion: LOCAL_QWEN_SCENE_PLANNER_VERSION,
       sellingPointDigest,
@@ -532,6 +582,7 @@ export async function generatePosterScenesWithLocalQwen(options: {
     promptFile,
     rawFile,
     extractedFile,
+    caseId,
     prompts,
     plannerModel: resolvedModel,
     plannerVersion: LOCAL_QWEN_SCENE_PLANNER_VERSION,

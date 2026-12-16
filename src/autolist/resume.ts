@@ -116,6 +116,7 @@ export function recoverArtifactsFromWordFiles(options: {
     throw new Error(`Resume requires a versioned local-Qwen scene-plan artifact: ${artifactFile}`);
   }
   const savedScenePlan = JSON.parse(fs.readFileSync(artifactFile, "utf8")) as {
+    caseId?: string;
     plannerModel?: string;
     plannerVersion?: string;
     sellingPointDigest?: string;
@@ -142,6 +143,7 @@ export function recoverArtifactsFromWordFiles(options: {
     extractedFile: existingOrFallback(path.join(options.runtimeDir, "tasks", options.taskId, "qwen-scene-extracted.txt")),
     prompts,
     wordFiles,
+    caseId: savedScenePlan.caseId,
     plannerModel: savedScenePlan.plannerModel || LOCAL_QWEN_SCENE_MODEL,
     plannerVersion: savedScenePlan.plannerVersion || LOCAL_QWEN_SCENE_PLANNER_VERSION,
     generatedAt: savedScenePlan.generatedAt,

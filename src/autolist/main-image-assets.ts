@@ -28,7 +28,9 @@ import {
   MAIN_IMAGE_COLLAGE_REJECTION_CODE,
   MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT
 } from "./main-image-collage-action.js";
-import { assertPromptWordRevisionMatches } from "./main-image-prompt-revision-rules.js";
+import { library } from "./scene-learning.js";
+import { recordSceneImages } from "./scene-feedback-action.js";
+import { digestMainImagePromptSource, assertPromptWordRevisionMatches } from "./main-image-prompt-revision-rules.js";
 import { evaluateMainImageSquareRule } from "./main-image-shape-rules.js";
 import { isFullyDecodableImageFile } from "../utils/image-integrity.js";
 import {
@@ -463,6 +465,7 @@ export async function generateMainImageAssets(options: {
   brand?: string;
   wordFiles: string[];
   scenePrompts?: string[];
+  sceneCaseId?: string;
   feishuPromptRevisionVerified?: boolean;
   imageGenerationProvider: ImageGenerationProvider;
   imageGenerationConfigFile: string;
@@ -942,8 +945,9 @@ export async function generateMainImageAssets(options: {
         frameFile: protectedFrameFile
       };
     });
+    let sceneReport;
     try {
-      const sceneReport = await inspectMainImageSceneAdherence({
+      sceneReport = await inspectMainImageSceneAdherence({
         images: sceneAuditImages,
         reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
         onProgress: options.onProgress
@@ -960,6 +964,22 @@ export async function generateMainImageAssets(options: {
       options.onProgress?.(
         `Local vision scene adherence audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+    if (options.sceneCaseId) {
+      try {
+        const set = recordSceneImages(library, options.sceneCaseId, {
+          batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
+          taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
+          prompts: options.scenePrompts
+        }, stagedFiles.map(item => ({
+          slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
+          prompt: rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % 4 + 1],
+          imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
+        })), sceneReport);
+        options.onProgress?.("Local scene feedback image set: " + set);
+      } catch (error) {
+        options.onProgress?.("Scene feedback unavailable: " + String(error));
+      }
     }
   }
 

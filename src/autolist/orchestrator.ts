@@ -442,6 +442,7 @@ async function executeTaskChain(
       assertNotPaused(pauseSignalFile, current.taskId, step);
       const promptCount = getProductCategoryPlan(current.feishuProductRecord?.productCategory).promptCount;
       const scenePlanArtifact = await generatePosterScenesWithLocalQwen({
+        batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
         runtimeDir,
         taskId: current.taskId,
         sellingPointText: current.sellingPointArtifact.sellingPointText,
@@ -508,6 +509,7 @@ async function executeTaskChain(
           )
         );
         const regeneratedScenePlanArtifact = await generatePosterScenesWithLocalQwen({
+          batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
           runtimeDir,
           taskId: current.taskId,
           sellingPointText: current.sellingPointArtifact.sellingPointText,
@@ -552,6 +554,7 @@ async function executeTaskChain(
             brand: current.feishuProductRecord?.brand || "",
             wordFiles: current.scenePlanArtifact!.wordFiles || [],
             scenePrompts: current.scenePlanArtifact!.prompts || [],
+            sceneCaseId: current.scenePlanArtifact!.caseId,
             feishuPromptRevisionVerified: Boolean(
               current.mainImagePromptRevisions?.length &&
               current.mainImagePromptRevisions.at(-1)?.sellingPointDigest === currentSellingPointDigest
@@ -597,6 +600,7 @@ async function executeTaskChain(
           });
           fs.writeFileSync(current.sellingPointArtifact!.rawFile, `${nextSellingPointText}\n`, "utf8");
           const nextScenePlanArtifact = await generatePosterScenesWithLocalQwen({
+            batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
             runtimeDir,
             taskId: current.taskId,
             sellingPointText: nextSellingPointText,

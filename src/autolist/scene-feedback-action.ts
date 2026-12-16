@@ -1,0 +1,69 @@
+import fs from "node:fs";
+import path from "node:path";
+import { atomicWriteJson } from "../utils/atomic-file.js";
+import { loadCase, digest } from "./scene-learning.js";
+import type { MainImageSceneAdherenceReport } from "./main-image-scene-adherence-rules.js";
+
+export interface SceneSlot {
+  slot: number;
+  round: number;
+  shop: string;
+  rawImageDigest?: string;
+  imageDigest: string;
+  prompt: string;
+}
+export function recordSceneImages(root: string, caseId: string,
+  source: {batch?: string; record?: string; taskId: string; revision: string; prompts: string[]},
+  slots: SceneSlot[], report?: MainImageSceneAdherenceReport) {
+  const c = loadCase(root, caseId);
+  if (!c.batch || !c.record || c.batch !== source.batch || c.record !== source.record ||
+      c.taskId !== source.taskId || c.revision !== source.revision || c.selected.length !== 5 ||
+      slots.length !== 20 || source.prompts.length !== 5 || c.promptHash !== digest(JSON.stringify(source.prompts))) {
+    throw new Error("Scene feedback identity mismatch");
+  }
+  const records = slots.map((s, i) => {
+    const id = c.selected[s.round-1];
+    if (s.slot !== i+1 || s.round !== Math.floor(i/4)+1 || !id || !s.shop || !s.prompt ||
+        !/^[0-9a-f]{64}$/.test(s.imageDigest)) throw new Error("Invalid scene feedback slot");
+    const audit = report?.items.find(r => r.imageIndex === s.slot && r.scenePrompt === source.prompts[s.round-1]);
+    return { ...s, id, audit: audit ? {
+      productDominant: audit.productDominant, productVisible: audit.productVisible,
+      needMatch: audit.needMatch, environmentMatch: audit.environmentMatch,
+      location: audit.observedLocationConcept, reasons: audit.reasons
+    } : null };
+  });
+  const key = digest(JSON.stringify([caseId, slots]));
+  atomicWriteJson(path.join(root,"images",key+".json"), {caseId, records});
+  return key;
+}
+
+export interface Performance {
+  set: string; slot: number; shop: string; imageDigest: string; listing: string;
+  day: string; channel: string; priceFen: number; impressions: number;
+  clicks: number; carts: number; orders: number; revenueFen: number; refunds: number;
+}
+export function recordPerformance(root: string, p: Performance) {
+  if (!/^[0-9a-f]{64}$/.test(p.set) || !Number.isSafeInteger(p.slot) ||
+      !/^\d{4}-\d\d-\d\d$/.test(p.day) || new Date(p.day).toISOString().slice(0,10)!==p.day ||
+      !p.channel?.trim() || !p.listing?.trim()) throw new Error("Invalid performance identity");
+  const {caseId, records} = JSON.parse(fs.readFileSync(path.join(root,"images",p.set+".json"),"utf8"));
+  const c = loadCase(root,caseId);
+  const item = records[p.slot-1];
+  if (!item || item.slot !== p.slot || item.shop !== p.shop || item.imageDigest !== p.imageDigest ||
+      item.id !== c.selected[item.round-1]) throw new Error("Performance slot mismatch");
+  if (![p.priceFen,p.impressions,p.clicks,p.carts,p.orders,p.revenueFen,p.refunds].every(n => Number.isSafeInteger(n) && n>=0) ||
+      p.priceFen === 0 || p.clicks > p.impressions || p.refunds > p.orders) throw new Error("Invalid performance counts");
+  const key = digest(JSON.stringify([p.shop,p.listing,p.day,p.channel]));
+  const file = path.join(root,"metrics",key+".json");
+  if (fs.existsSync(file)) {
+    const prior = JSON.parse(fs.readFileSync(file,"utf8"));
+    if (prior.set !== p.set || prior.slot !== p.slot) throw new Error("Listing day already linked to a different image");
+  }
+  const { set, slot, shop, imageDigest, listing, day, channel, priceFen, impressions,
+    clicks, carts, orders, revenueFen, refunds } = p;
+  const row = {set, slot, shop, imageDigest, listing, day, channel, priceFen, impressions,
+    clicks, carts, orders, revenueFen, refunds, caseId,sceneId:item.id,ctr:p.impressions?p.clicks/p.impressions:null,
+    ordersPerClick:p.clicks?p.orders/p.clicks:null,refundRate:p.orders?p.refunds/p.orders:null};
+  atomicWriteJson(file,row);
+  return row;
+}
