@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteJson,atomicWriteFile } from "../utils/atomic-file.js";
-import { digest,loadCase } from "./scene-learning.js";
+import { digest,loadCase,productKey,isHoldout } from "./scene-learning.js";
 import { eligible } from "./scene-selection-rules.js";
 import { sceneLessonPrompt } from "./scene-demand-rules.js";
 import { outcomes } from "./scene-compass.js";
@@ -11,11 +11,17 @@ import type { Health } from "./scene-release.js";
 import type { SceneSlot } from "./scene-feedback-action.js";
 
 type Evidence=SceneSlot & {id:string; audit:null|{
-  verified:boolean;productVisible:boolean;productDominant:boolean;brandFrameClear:boolean;
+  verified:boolean;diverse:boolean|null;productVisible:boolean;productDominant:boolean;brandFrameClear:boolean;
   brandFrameBreathingRoom:boolean;needMatch:boolean;environmentMatch:boolean;
   interactionMatch:boolean;location:string;
 }};
 const hash=/^[a-f0-9]{64}$/;
+export const trainingMinimum={train:20,holdout:5,trainProducts:4,holdoutProducts:1};
+export function trainingGap(counts:Partial<typeof trainingMinimum>,lastCount=0){
+  const goal={...trainingMinimum,train:Math.max(trainingMinimum.train,lastCount+10)};
+  const fields=Object.keys(goal) as (keyof typeof goal)[];
+  return Object.fromEntries(fields.map(k=>[k,Math.max(0,goal[k]-(counts[k]??0))]));
+}
 export function imageDataset(root:string,version:string){
   const dir=path.join(root,"images");
   const files=fs.existsSync(dir)?fs.readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).sort():[];
@@ -32,8 +38,8 @@ export function imageDataset(root:string,version:string){
       const c=loadCase(root,caseId);
       if(c.version!==version||c.lesson||c.taskId.startsWith("trial-")||examProducts.some(q=>q.product===c.product.trim()))continue;
       if(!c.batch||!c.record||!c.promptHash||c.selected.length!==5)throw Error("Unverified evidence");
-      const product=digest(c.product.trim().toLowerCase());
-      const split=parseInt(product.slice(0,8),16)%5===0?"holdout":"train";
+      const product=productKey(c.product);
+      const split=isHoldout(product)?"holdout":"train";
       for(const [i,id] of c.selected.entries()){
         rounds++;
         const item=c.reviewed.find(r=>r.id===id);
@@ -48,10 +54,10 @@ export function imageDataset(root:string,version:string){
         const passes=shots.map((s,j)=>{
           const a=s.audit;
           return s.slot===4*i+j+1&&s.id===id&&s.round===i+1&&hash.test(s.rawImageDigest||"")&&hash.test(s.imageDigest)&&
-            a?.verified&&a.productVisible&&a.productDominant&&a.needMatch&&a.environmentMatch&&a.interactionMatch&&
+            a?.verified===true&&a.diverse===true&&a.productVisible&&a.productDominant&&a.needMatch&&a.environmentMatch&&a.interactionMatch&&
             a.brandFrameClear&&a.brandFrameBreathingRoom&&a.location===scene.locationConcept;
         });
-        const unique=new Set(shots.map(s=>s.rawImageDigest)).size===4;
+        const unique=new Set(shots.map(s=>s.rawImageDigest)).size===4&&new Set(shots.map(s=>s.imageDigest)).size===4;
         const source=c.challengers?.[id];
         if(source?.source==="adapter"&&hash.test(source.caseId)){
           const adapter=source.caseId;
@@ -60,7 +66,7 @@ export function imageDataset(root:string,version:string){
           h.rejected ||= verdict==="reject";
           if(lost)h.losses.add(product);
           if(won&&unique&&passes.every(Boolean))h.wins.add(product);
-          if(unique&&shots.every(s=>s.audit?.verified)){
+          if(unique&&shots.every(s=>s.audit?.verified&&typeof s.audit.diverse==="boolean")){
             for(const [j,s] of shots.entries()){
               if(!s.rawImageDigest)continue;
               h.shots.set(s.rawImageDigest,h.shots.get(s.rawImageDigest)!==false&&!!passes[j]);
@@ -79,14 +85,15 @@ export function imageDataset(root:string,version:string){
   for(const key of excluded)samples.delete(key);
   const rows=[...samples.values()];
   const train=rows.filter(r=>r.split==="train"),holdout=rows.filter(r=>r.split==="holdout");
-  const ready=!failures.length&&train.length>=20&&holdout.length>=5&&new Set(train.map(r=>r.product)).size>=4&&
-    new Set(holdout.map(r=>r.product)).size>=1;
+  const counts={train:train.length,holdout:holdout.length,trainProducts:new Set(train.map(r=>r.product)).size,
+    holdoutProducts:new Set(holdout.map(r=>r.product)).size};
+  const ready=!failures.length&&Object.values(trainingGap(counts)).every(n=>n===0);
   const key=digest(JSON.stringify([version,rows.map(r=>r.line)]));
   const dataset=path.join(root,"image-training",key);
   const health:Record<string,Health>={};
   for(const [adapter,h] of stats)health[adapter]={products:h.products.size,pass:[...h.shots.values()].filter(Boolean).length,
     total:h.shots.size,rejected:h.rejected,wins:h.wins.size,losses:h.losses.size};
-  const summary={version,key,health,rounds,ready,sets:files.length,failures,train:train.length,holdout:holdout.length};
+  const summary={version,key,health,rounds,ready,sets:files.length,failures,...counts};
   for(const [split,items] of Object.entries({train,holdout})){
     atomicWriteFile(path.join(dataset,split+".jsonl"),items.map(r=>r.line+"\n").join(""));
   }

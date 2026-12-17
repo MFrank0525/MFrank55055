@@ -909,8 +909,9 @@ export async function generateMainImageAssets(options: {
       const unframedFile = `${item.rawImageFile}.unframed.png`;
       return fs.existsSync(unframedFile) ? unframedFile : item.rawImageFile;
     });
+    let qualityReport;
     try {
-      const qualityReport = await inspectMainImageSetVisualQuality({
+      qualityReport = await inspectMainImageSetVisualQuality({
         imageFiles: qualityImageFiles,
         reportFile: path.join(taskDir, "main-image-visual-quality-report.json"),
         expectedImageCount: totalExpectedImageCount,
@@ -970,7 +971,7 @@ export async function generateMainImageAssets(options: {
         const set = recordSceneImages(library, options.sceneCaseId, {
           batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
           taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
-          prompts: options.scenePrompts
+          prompts: options.scenePrompts, qualityReport
         }, stagedFiles.map(item => ({
           slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
           prompt: rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % 4 + 1],

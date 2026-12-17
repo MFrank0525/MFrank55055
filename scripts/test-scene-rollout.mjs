@@ -9,6 +9,7 @@ import {parseCompass,mainShop,compareCovers,compareWeeks,outcomes} from "../dist
 import {decide,readRelease,adapterCandidates} from "../dist/src/autolist/scene-release.js";
 import {planningTarget} from "../dist/src/autolist/qwen-scene-planner.js";
 import {prepare,advance} from "./scene-rollout.mjs";
+import {tick} from "./scene-worker.mjs";
 import {inputStamp} from "./scene-auto-train.mjs";
 import {beats} from "./scene-exam.mjs";
 
@@ -41,9 +42,21 @@ export async function testRollout(root,c,src,slots,report){
   const next={...old,week:save({summary:{...data.summary,from:"2025-01-08",to:"2025-01-14"},rows:[nextRow]}),
     set,slot:11,imageDigest:slots[10].imageDigest};
   assert.equal(outcomes(root).size,0);
+  assert.throws(()=>compareCovers(root,{old,next}),/archived before/);
+  // The fixture represents an image generated before the historical window.
+  const initial=readImageSet(root,set);
+  const historical={...initial,recordedAt:"2024-12-31T00:00:00.000Z"};
+  atomicWriteJson(path.join(root,"images",set+".json"),{...historical,checksum:digest(JSON.stringify(historical))});
+  assert.equal(recordSceneImages(root,caseId,src,slots,report),set);
+  assert.equal(readImageSet(root,set).recordedAt,historical.recordedAt);
   for(const override of [{priceFen:100},{controls:"other"},{week:old.week},{imageDigest:digest("wrong")},{stableCover:false},
     {slot:12,imageDigest:slots[11].imageDigest}])assert.throws(()=>compareCovers(root,{old,next:{...next,...override}}));
+  const retitled=save({summary:{...data.summary,from:"2025-01-08",to:"2025-01-14"},rows:[{...nextRow,title:"不同标题"}]});
+  assert.throws(()=>compareCovers(root,{old,next:{...next,week:retitled}}),/controlled/);
   assert.equal(compareCovers(root,{old,next}).result,"win");
+  const shiftedOld=save({summary:{...data.summary,from:"2025-01-02",to:"2025-01-08"},rows:data.rows});
+  const shiftedNext=save({summary:{...data.summary,from:"2025-01-09",to:"2025-01-15"},rows:[nextRow]});
+  assert.throws(()=>compareCovers(root,{old:{...old,week:shiftedOld},next:{...next,week:shiftedNext}}),/Conflicting daily/);
   compareCovers(root,{old,next});
   assert.equal(outcomes(root).size,1);
   const dataSet=imageDataset(root,c.version);
@@ -53,7 +66,10 @@ export async function testRollout(root,c,src,slots,report){
   assert.ok(!beats({...high,sets:0},{...high,total:1500}));
   assert.ok(beats(high,{...high,total:1500}));
   const signal=new AbortController().signal;
-  const saveTraining=d=>atomicWriteJson(path.join(root,"image-training","state.json"),{key:d.key,stamp:inputStamp(root),eligibleAdapter:key});
+  const saveTraining=d=>{
+    atomicWriteJson(path.join(root,"image-training","current.json"),{...d,ready:true});
+    atomicWriteJson(path.join(root,"image-training","state.json"),{key:d.key,previousKey:d.key,stamp:inputStamp(root),eligibleAdapter:key});
+  };
   saveTraining(dataSet);
   await advance(root,signal,async()=>({passed:true,file:"mock"}));
   const state=readRelease(root);
@@ -64,6 +80,14 @@ export async function testRollout(root,c,src,slots,report){
   const size=await prepare(root,key,[record],signal,async()=>({after:["home-care","travel-transit","office","sports","city-street"].map(location=>JSON.stringify(scenes.find(s=>s.locationConcept===location)))}));
   assert.ok(size>=2);
   assert.equal(adapterCandidates(root,target).length,1);
+  const incumbent=digest("incumbent");
+  await prepare(root,incumbent,[record],signal,async()=>({after:["home-care","travel-transit","office","sports","city-street"].map(location=>JSON.stringify(scenes.find(s=>s.locationConcept===location)))}));
+  const releaseFile=path.join(root,"release.json");
+  atomicWriteJson(releaseFile,{...state,active:incumbent});
+  const both=adapterCandidates(root,target);
+  assert.equal(both.length,size+1);
+  assert.equal(both.filter(item=>item.ref.caseId===key).length,1);
+  atomicWriteJson(releaseFile,state);
   assert.equal(adapterCandidates(root,{...target,revision:"mismatch"}).length,0);
   const h={products:3,pass:12,total:12,wins:2,losses:0,rejected:false};
   decide(state,key,{...h,wins:1});
@@ -73,10 +97,21 @@ export async function testRollout(root,c,src,slots,report){
   decide(state,key,{...h,losses:2});
   assert.equal(state.active,undefined);
   reviewCase(root,{caseId,id,verdict:"reject",reason:"用户否决"});
+  assert.equal(adapterCandidates(root,target).length,0);
   saveTraining(imageDataset(root,c.version));
   await advance(root,signal,async()=>assert.fail());
   assert.deepEqual(readRelease(root).blocked,[key]);
   assert.equal(adapterCandidates(root,target).length,0);
+  const pending=path.join(root,"pending",key+".json");
+  atomicWriteJson(pending,{});
+  const pause=path.join(root,"pause-experience");
+  fs.writeFileSync(pause,"");
+  const jobs={lesson:async()=>"empty",review:async()=>"reviewed",train:async()=>"collecting",release:async()=>"prepared"};
+  assert.equal(await tick(root,jobs),"train");
+  assert.equal(await tick(root,jobs),"release");
+  fs.unlinkSync(pause);
+  jobs.lesson=async()=>"done";
+  for(const kind of ["lesson","review","train","release"])assert.equal(await tick(root,jobs),kind);
   const broken=readImageSet(root,set);
   broken.records[10].shop="12";
   atomicWriteJson(path.join(root,"images",set+".json"),broken);

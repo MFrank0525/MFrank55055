@@ -113,7 +113,7 @@ def main() -> int:
                     "colorSimilarity": color_similarity,
                 })
     if duplicate_pairs:
-        issues.append({"code": "near_duplicate_images", "pairs": duplicate_pairs[:20]})
+        issues.append({"code": "near_duplicate_images", "pairs": duplicate_pairs})
     gold_dominant = [item["file"] for item in images if item["warmRatio"] >= 0.18]
     max_gold_dominant = math.floor(args.expected * 0.40)
     if len(gold_dominant) > max_gold_dominant:

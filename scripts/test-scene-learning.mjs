@@ -1,3 +1,4 @@
+import {learningStatus} from "./scene-readiness.mjs";
 import {testRollout} from "./test-scene-rollout.mjs";
 import {compareCandidates} from "./scene-auto-train.mjs";
 import { imageDataset } from "../dist/src/autolist/scene-image-training.js";
@@ -68,6 +69,11 @@ try {
   assert.throws(()=>assertSceneDemandCue("防晒","驾车行驶至开阔路段","阳光直射","拉下遮阳板"),/停稳/);
   const plan=await generatePosterScenesWithLocalQwen(options);
   assert.equal(calls,4);
+  const unavailable=path.join(root,"read-only-learning");
+  fs.writeFileSync(unavailable,"file");
+  const degraded=await generatePosterScenesWithLocalQwen({...options,taskId:"no-archive",learningRoot:unavailable});
+  assert.equal(degraded.caseId,undefined);
+  assert.equal(degraded.prompts.length,5);
   const caseId=plan.caseId,c=loadCase(root,caseId);
   assert.equal(c.reviewed.length,15);
   assert.equal(c.selected.length,5);
@@ -93,7 +99,8 @@ try {
   assert.throws(()=>loadRanker(root,version,"../other"),/Invalid/);
 
   const slots=Array.from({length:20},(_,i)=>({slot:i+1,round:Math.floor(i/4)+1,shop:String(i+1).padStart(2,"0"),prompt:"场景",imageDigest:digest(String(i))}));
-  const src={...options,revision:c.revision,prompts:plan.prompts};
+  const qualityReport={images:slots.map(s=>({file:"f"+s.slot})),gateVersion:"main-image-visual-diversity-v1",ok:true,expectedImageCount:20,actualImageCount:20,issues:[]};
+  const src={...options,revision:c.revision,prompts:plan.prompts,qualityReport};
   assert.throws(()=>recordSceneImages(root,caseId,{...src,batch:"x"},slots),/identity/);
   const set=recordSceneImages(root,caseId,src,slots);
   assert.throws(()=>assertSceneDemandCue("日常防晒","阳光直射","公园","伸手轻触身旁放置的防晒产品"),/商品摆放/);
@@ -107,6 +114,15 @@ try {
   const count=()=>{const a=imageDataset(labImages,version);return a.train+a.holdout;};
   recordSceneImages(labImages,caseId,src,actual);
   assert.equal(count(),0);
+  assert.deepEqual(learningStatus(labImages).neededForNextRun,{train:20,holdout:5,trainProducts:4,holdoutProducts:1});
+  recordSceneImages(labImages,caseId,{...src,qualityReport:undefined},actual,report);
+  assert.equal(count(),0);
+  recordSceneImages(labImages,caseId,{...src,qualityReport:{...qualityReport,ok:false,issues:[{code:"near_duplicate_images"}]}},actual,report);
+  assert.equal(count(),0);
+  recordSceneImages(labImages,caseId,{...src,qualityReport:{...qualityReport,ok:false,issues:[
+    {code:"near_duplicate_images",pairs:[{left:"f1",right:"f5"}]},
+    {code:"round_palette_homogeneity",pairs:[{leftRound:3,rightRound:4}]}]}},actual,report);
+  assert.equal(count(),1);
   report.items[0].productDominant=false;
   report.items[4].interactionMatch=false;
   recordSceneImages(labImages,caseId,src,actual,report);

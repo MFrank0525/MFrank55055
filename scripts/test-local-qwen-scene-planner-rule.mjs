@@ -100,14 +100,10 @@ assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.slice(0, 4) 
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, locationConcept: "beach" } : item) }), /does not match described city-street/);
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 0 ? { ...item, environment: "医院诊室" } : item) }), /visual boundary/);
 assert.throws(() => validateLocalQwenSceneRecords({ scenes: records.map((item, index) => index === 3 ? { ...item, interaction: "消费者手持瓶身" } : item) }), /visual boundary/);
-const availabilityPhraseRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
-  index === 3 ? { ...item, interaction: "商品放置于背包侧袋，处于随时可取用的位置" } : item
-) });
-assert.equal(availabilityPhraseRecords[3].interaction, "商品放置于背包侧袋，位于身旁");
-const presentationActionRecords = validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
-  index === 3 ? { ...item, interaction: "用户手持产品置于身前，身体自然站立" } : item
-) });
-assert.equal(presentationActionRecords[3].interaction, "人物自然处于商场，商品位于身旁");
+for(const interaction of ["商品放置于背包侧袋，处于随时可取用的位置","用户手持产品置于身前，身体自然站立","产品握在手中自然站立"]){
+  assert.throws(()=>validateLocalQwenSceneRecords({scenes:records.map((item,i)=>i===3?{...item,interaction}:item)}),/visual boundary|holding action/);
+}
+assert.throws(()=>validateLocalQwenSceneRecords({scenes:records.map(item=>({...item,title:"附加广告"}))}),/six text fields/);
 assert.throws(
   () => validateLocalQwenSceneRecords({ scenes: records.map((item, index) =>
     index === 3 ? { ...item, interaction: "人物从背包取用商品" } : item

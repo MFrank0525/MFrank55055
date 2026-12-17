@@ -7,6 +7,8 @@ import { type RatedScene, eligible } from "./scene-selection-rules.js";
 
 export const library = path.join(os.homedir(), "MFrank55055-scene-models", "learning");
 export const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+export const productKey=(product:string)=>digest(product.trim().toLowerCase());
+export const isHoldout=(key:string)=>parseInt(key.slice(0,8),16)%5===0;
 export interface SceneCase {
   product: string; task: string; version: string; model: string; prompt: string;
   ranker?: string; promptHash: string; batch?: string; record?: string; taskId: string; revision: string;

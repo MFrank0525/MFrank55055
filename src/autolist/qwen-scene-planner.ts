@@ -198,7 +198,6 @@ function normalizeSceneText(value: unknown): string {
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .replace(/或[^，。；]+/gu, "")
-    .replace(/处于随时可取用的位置/gu, "位于身旁")
     .trim();
 }
 
@@ -220,22 +219,10 @@ function normalizeSceneField(value: unknown, label: string): string {
   if (label.endsWith(".userNeed") && /(官方正品|无菌|器械|成分|技术)/u.test(text)) {
     throw new Error(`Local Qwen scene field ${label} used a feature or credential as a user need: ${text}.`);
   }
-  if (/手持(?:当前)?(?:商品|产品|包装)/u.test(text)) {
+  if (/手持(?:当前)?(?:商品|产品|包装)|(?:商品|产品|包装).{0,8}握在手中/u.test(text)) {
     throw new Error(`Local Qwen scene field ${label} guessed a product-holding action.`);
   }
   return text;
-}
-
-function normalizeInteractionField(value: unknown, label: string, locationConcept: SceneLocationConcept): string {
-  const text = normalizeSceneText(value);
-  if (/(?:手持(?:当前)?(?:商品|产品|包装)|(?:商品|产品|包装).{0,8}握在手中)/u.test(text)) {
-    const forbidden = FORBIDDEN_SCENE_TERMS.find((term) => text.includes(term));
-    if (forbidden) {
-      throw new Error(`Local Qwen scene field ${label} crossed a visual boundary: ${forbidden}.`);
-    }
-    return `人物自然处于${SCENE_LOCATION_CANONICAL_CUES[locationConcept]}，商品位于身旁`;
-  }
-  return normalizeSceneField(text, label);
 }
 
 function resolveSceneTask(anchors: string[]): string {
@@ -302,6 +289,9 @@ export function validateRecords(
   }
   const normalized = scenes.map((scene, index) => {
     const item = scene as Partial<QwenSceneRecord>;
+    if (!item || Object.keys(item).length!==6 || Object.values(item).some(v=>typeof v!=="string")) {
+      throw Error("Scene requires six text fields");
+    }
     if (!isSceneLocationConcept(item.locationConcept)) {
       throw new Error(`Local Qwen scene ${index + 1} locationConcept is invalid: ${String(item.locationConcept || "missing")}.`);
     }
@@ -311,7 +301,7 @@ export function validateRecords(
       consumerMoment: normalizeSceneField(item.consumerMoment, `${index + 1}.consumerMoment`),
       environment: normalizeSceneField(item.environment, `${index + 1}.environment`),
       mood: normalizeSceneField(item.mood, `${index + 1}.mood`),
-      interaction: normalizeInteractionField(item.interaction, `${index + 1}.interaction`, item.locationConcept)
+      interaction: normalizeSceneField(item.interaction, `${index + 1}.interaction`)
     };
   });
   const disallowedExactNeeds = new Set(
@@ -590,14 +580,18 @@ async function planScenes(options: {
       }
     }
     rawResponse = JSON.stringify({ model, attempts, rejected, reviewed }, null, 2);
-    fs.writeFileSync(rawFile, rawResponse, "utf8");
-    caseId = saveCase(root, {product:productName, task, version: LOCAL_QWEN_SCENE_PLANNER_VERSION,
+    const evidence = {product:productName, task, version: LOCAL_QWEN_SCENE_PLANNER_VERSION,
       model, ranker, prompt:promptText, batch:options.batch, record:options.record, taskId:options.taskId,
       promptHash: selected.length === 5 ? digest(JSON.stringify(buildBoundedSceneClauses({
         scenes:selected.map(x => x.scene), productName
       }))) : "",
-      revision:sellingPointDigest, trial, challengers, reviewed, selected:selected.map(x => x.id), rejected});
-    if (selected.length !== 5) throw new Error(`No five distinct qualified scenes after review. Case ${caseId}`);
+      revision:sellingPointDigest, trial, challengers, reviewed, selected:selected.map(x => x.id), rejected};
+    try {caseId=saveCase(root,evidence);}
+    catch(error){console.warn("Scene learning archive unavailable. Skipping training for this task.",String(error));}
+    if (selected.length !== 5) {
+      fs.writeFileSync(rawFile,rawResponse,"utf8");
+      throw new Error(`No five distinct qualified scenes after review. Case ${caseId??"unarchived"}`);
+    }
     scenes = validateLocalQwenSceneRecords({scenes:selected.map(r => r.scene)}, {disallowedExactUserNeeds});
   }
   const prompts = buildBoundedSceneClauses({ scenes, productName });

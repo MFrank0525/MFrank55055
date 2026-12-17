@@ -10,6 +10,7 @@ import { readImageSet } from "./scene-feedback-action.js";
 export const mainShop = SHOP_SPECS.find(s=>s.shopCode==="11")!;
 const read=(file:string)=>JSON.parse(fs.readFileSync(file,"utf8"));
 const day=86400000;
+const chinaDay=(time:number)=>new Date(time+8*3600000).toISOString().slice(0,10);
 const valid=(s:string)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 const date=(s:string)=>{
   const t=Date.parse(s);
@@ -31,11 +32,12 @@ interface Receipt {
 export function parseCompass(table:string[][],receipt:Receipt){
   const {shopName,from,to,count,cardGmvFen,anchor}=receipt;
   if(shopName!==mainShop.watermarkText||date(to)-date(from)!==6*day||
-    date(to)>=date(new Date(Date.now()+8*3600000).toISOString().slice(0,10))||
+    date(to)>=date(chinaDay(Date.now()))||
     !count||count!==table.length-1)throw Error("Unverified shop, week or row count");
   const [header,...data]=table;
   if(!header.length||new Set(header).size!==header.length)throw Error("Invalid header");
   const seen=new Set<string>();
+  const period=from.replaceAll("-","/")+"-"+to.replaceAll("-","/");
   const rows=data.map(values=>{
     if(values.length!==header.length)throw Error("Missing columns");
     const get=(label:string)=>{
@@ -45,7 +47,7 @@ export function parseCompass(table:string[][],receipt:Receipt){
     };
     const listing=get("商品编码");
     if(!/^\d{15,24}$/.test(listing)||seen.has(listing)||get("载体")!=="商品卡"||
-      get("统计周期")!==(from+"-"+to).replaceAll(/(\d{4})-(\d\d)-(\d\d)/g,"$1/$2/$3")||
+      get("统计周期")!==period||
       ["终端类型","品类","自营/合作"].some(k=>get(k)!=="全部"))throw Error("Ambiguous listing or channel");
     seen.add(listing);
     const impressions=value(get("商品曝光人数")),clicks=value(get("商品点击人数")),buyers=value(get("成交人数"));
@@ -104,7 +106,9 @@ function verifyCover(root:string,c:Cover){
     date(c.verifiedAt)>Date.now()+8*3600000)throw Error("Need a verified full-week cover and comparable controls");
   if(c.set!==undefined||c.slot!==undefined){
     if(!valid(c.set!)||!Number.isSafeInteger(c.slot))throw Error("Bad image link");
-    const {caseId,records}=readImageSet(root,c.set!);
+    const {caseId,records,recordedAt}=readImageSet(root,c.set!);
+    if(!Number.isFinite(Date.parse(recordedAt))||chinaDay(Date.parse(recordedAt))>=summary.from)
+      throw Error("Image must be archived before the first full attribution day");
     const scene=loadCase(root,caseId),shot=records[c.slot!-1];
     if(!shot||shot.shop!==summary.shop||shot.imageDigest!==c.imageDigest||shot.slot!==c.slot||
       shot.id!==scene.selected[shot.round-1]||scene.lesson||scene.taskId.startsWith("trial-")||
@@ -130,7 +134,7 @@ export function compareWeeks(a:Row,b:Row){
 }
 export function evaluate(root:string,old:Cover,next:Cover){
   const a=verifyCover(root,old),b=verifyCover(root,next);
-  if(!next.set||old.listing!==next.listing||old.priceFen!==next.priceFen||old.controls!==next.controls||
+  if(!next.set||a.row.title!==b.row.title||old.listing!==next.listing||old.priceFen!==next.priceFen||old.controls!==next.controls||
     old.imageDigest===next.imageDigest||date(b.summary.from)-date(a.summary.to)!==day||
     old.verifiedAt!==next.verifiedAt)throw Error("Require adjacent controlled weeks for the same listing");
   return {result:compareWeeks(a.row,b.row),from:a.summary.from,to:b.summary.to,listing:next.listing};
@@ -154,6 +158,7 @@ export function outcomes(root:string,update?:{file:string;data:unknown}){
   const dir=path.join(root,"comparisons");
   const signals=new Map<string,Set<string>>();
   const linked=new Map<string,string>();
+  const owners=new Map<string,string>();
   const files=new Set(fs.existsSync(dir)?fs.readdirSync(dir).filter(f=>f.endsWith(".json")):[]);
   if(update)files.add(update.file);
   for(const file of files){
@@ -161,10 +166,15 @@ export function outcomes(root:string,update?:{file:string;data:unknown}){
     if(checksum!==digest(JSON.stringify([old,next])))throw Error("Comparison checksum");
     const {result,listing,from,to}=evaluate(root,old,next);
     if(file!==digest(JSON.stringify([listing,to]))+".json")throw Error("Invalid comparison");
-    for(const [period,c] of [[from,old],[new Date(date(to)-6*day).toISOString().slice(0,10),next]]){
-      const id=listing+":"+period;
-      if(linked.has(id)&&linked.get(id)!==c.imageDigest)throw Error("Conflicting weekly covers");
-      linked.set(id,c.imageDigest);
+    for(const [start,c] of [[date(from),old],[date(to)-6*day,next]] as const){
+      const identity=JSON.stringify([c.imageDigest,c.priceFen,c.controls]);
+      if(owners.has(c.imageDigest)&&owners.get(c.imageDigest)!==listing)throw Error("Image linked to another listing");
+      owners.set(c.imageDigest,listing);
+      for(let offset=0;offset<7;offset++){
+        const id=listing+":"+(start+offset*day);
+        if(linked.has(id)&&linked.get(id)!==identity)throw Error("Conflicting daily covers");
+        linked.set(id,identity);
+      }
     }
     if(result!=="win"&&result!=="loss")continue;
     for(const [c,verdict] of [[next,result],[old,result==="win"?"loss":"win"]]){

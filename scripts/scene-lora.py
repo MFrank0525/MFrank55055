@@ -20,12 +20,18 @@ BASE_DIR=ROOT/BASE
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
-def load_base():
-    spec=(BASE_DIR/"manifests/registry.ollama.ai/library/qwen3.6/35b-a3b").read_bytes()
+MANIFEST=Path("manifests/registry.ollama.ai/library/qwen3.6/35b-a3b")
+
+def verified_manifest():
+    spec=(BASE_DIR/MANIFEST).read_bytes()
     if sha(spec)!=BASE: raise ValueError("Wrong model snapshot")
+    return json.loads(spec)
+
+def load_base():
+    spec=verified_manifest()
     model_files={}
     weights={}
-    for row in json.loads(spec)["layers"]:
+    for row in spec["layers"]:
         name=row.get("name","")
         file=BASE_DIR/"blobs"/row["digest"].replace(":","-")
         if name in ["config.json","tokenizer_config.json","tokenizer.json","generation_config.json","vocab.json"]:
@@ -181,10 +187,21 @@ if __name__=="__main__":
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--train",type=Path)
     group.add_argument("--adapter")
+    group.add_argument("--check",action="store_true")
     parser.add_argument("--prompt")
     parser.add_argument("--compare",type=Path)
     parser.add_argument("--batch", action="store_true")
     args=parser.parse_args()
+    if args.check:
+        spec=verified_manifest()
+        store=Path(os.environ.get("OLLAMA_MODELS","~/.ollama/models")).expanduser()
+        if sha((store/MANIFEST).read_bytes())!=BASE:raise ValueError("Local Ollama manifest differs from training snapshot")
+        layers=[spec["config"],*spec["layers"]]
+        for layer in layers:
+            file=BASE_DIR/"blobs"/layer["digest"].replace(":","-")
+            if file.stat().st_size!=layer["size"]:raise ValueError("Damaged snapshot")
+        print(json.dumps({"digest":BASE,"layers":len(layers)}))
+        raise SystemExit(0)
     mx.random.seed(42)
     model,tok=load_base()
     if args.train:train(model,tok,args.train.resolve())

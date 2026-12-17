@@ -79,6 +79,13 @@ const diverseReport = await assertMainImageSetVisualQuality({
   imagesPerRound: 4
 });
 assert.equal(diverseReport.ok, true);
+const invalid=path.join(tempDir,"invalid.png");
+fs.writeFileSync(invalid,"invalid");
+await assert.rejects(()=>inspectMainImageSetVisualQuality({
+  imageFiles:[invalid,...diverseFiles.slice(1)],
+  reportFile:path.join(tempDir,"diverse-report.json"),
+  expectedImageCount:20,imagesPerRound:4
+}));
 
 const sceneTexts = ["地点类别：beach。", "地点类别：mountain。", "地点类别：city-street。", "地点类别：vehicle。", "地点类别：park-camping。"];
 const directions = Array.from({ length: 5 }, (_, roundIndex) =>

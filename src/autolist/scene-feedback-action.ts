@@ -4,6 +4,7 @@ import { atomicWriteJson } from "../utils/atomic-file.js";
 import { loadCase, digest } from "./scene-learning.js";
 import { LOCAL_QWEN_VISION_MODEL, MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION, type MainImageSceneAdherenceReport } from "./main-image-scene-adherence-rules.js";
 
+import { diversityBySlot, type MainImageVisualQualityReport } from "./main-image-visual-quality-action.js";
 export interface SceneSlot {
   slot: number;
   round: number;
@@ -13,7 +14,7 @@ export interface SceneSlot {
   prompt: string;
 }
 export function recordSceneImages(root: string, caseId: string,
-  source: {batch?: string; record?: string; taskId: string; revision: string; prompts: string[]},
+  source: {batch?: string; record?: string; taskId: string; revision: string; prompts: string[]; qualityReport?: MainImageVisualQualityReport},
   slots: SceneSlot[], report?: MainImageSceneAdherenceReport) {
   const c = loadCase(root, caseId);
   if (!c.batch || !c.record || c.batch !== source.batch || c.record !== source.record ||
@@ -21,15 +22,17 @@ export function recordSceneImages(root: string, caseId: string,
       slots.length !== 20 || source.prompts.length !== 5 || c.promptHash !== digest(JSON.stringify(source.prompts))) {
     throw new Error("Scene feedback identity mismatch");
   }
+  const diversity=diversityBySlot(source.qualityReport,slots.length);
+  const complete=report?.items.length===slots.length && new Set(report.items.map(r=>r.imageIndex)).size===slots.length;
   const records = slots.map((s, i) => {
     const id = c.selected[s.round-1];
     if (s.slot !== i+1 || s.round !== Math.floor(i/4)+1 || !id || !s.shop || !s.prompt ||
         !/^[0-9a-f]{64}$/.test(s.imageDigest)) throw new Error("Invalid scene feedback slot");
     const audit = report?.items.find(r => r.imageIndex === s.slot && r.scenePrompt === source.prompts[s.round-1]);
-    const verified=report?.gateVersion===MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION &&
+    const verified=complete && report?.gateVersion===MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION &&
       report.model===LOCAL_QWEN_VISION_MODEL && audit?.model===report.model;
     return { ...s, id, audit: audit ? {
-      verified,interactionMatch:audit.interactionMatch,brandFrameClear:audit.brandFrameClear,
+      verified,diverse:diversity[i],interactionMatch:audit.interactionMatch,brandFrameClear:audit.brandFrameClear,
       brandFrameBreathingRoom:audit.brandFrameBreathingRoom,
       productDominant: audit.productDominant, productVisible: audit.productVisible,
       needMatch: audit.needMatch, environmentMatch: audit.environmentMatch,
@@ -37,17 +40,20 @@ export function recordSceneImages(root: string, caseId: string,
     } : null };
   });
   const key = digest(JSON.stringify([caseId, slots]));
-  const evidence={caseId,records};
-  atomicWriteJson(path.join(root,"images",key+".json"), {...evidence,checksum:digest(JSON.stringify(evidence))});
+  const file=path.join(root,"images",key+".json");
+  const prior=fs.existsSync(file)?readImageSet(root,key):undefined;
+  const recordedAt=prior?.recordedAt??new Date().toISOString();
+  const evidence={caseId,records,recordedAt};
+  atomicWriteJson(file, {...evidence,checksum:digest(JSON.stringify(evidence))});
   return key;
 }
 
 export function readImageSet(root:string,set:string){
   if(!/^[a-f0-9]{64}$/.test(set))throw Error("Bad set");
-  const {caseId,records,checksum}=JSON.parse(fs.readFileSync(path.join(root,"images",set+".json"),"utf8"));
-  if(!Array.isArray(records)||records.length!==20||checksum!==digest(JSON.stringify({caseId,records}))||
+  const {caseId,records,recordedAt,checksum}=JSON.parse(fs.readFileSync(path.join(root,"images",set+".json"),"utf8"));
+  if(!Array.isArray(records)||records.length!==20||checksum!==digest(JSON.stringify({caseId,records,recordedAt}))||
      set!==digest(JSON.stringify([caseId,records.map(({audit,id,...slot})=>slot)])))throw Error("Image evidence checksum");
-  return {caseId,records};
+  return {caseId,records,recordedAt};
 }
 
 export interface Performance {

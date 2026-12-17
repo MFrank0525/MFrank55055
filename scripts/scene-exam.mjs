@@ -5,15 +5,15 @@ import {fileURLToPath} from "node:url";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import {suiteId as suite} from "../dist/src/autolist/scene-release.js";
 import {questions,examId} from "../dist/src/autolist/scene-exam-rules.js";
 import {assertSceneDemandCue} from "../dist/src/autolist/scene-demand-rules.js";
 import {validateRecords,LOCAL_QWEN_SCENE_MODEL,callLocalQwen} from "../dist/src/autolist/qwen-scene-planner.js";
 import {eligible,chooseFive,reviewPrompt,reviewSchema,ratePool} from "../dist/src/autolist/scene-selection-rules.js";
 
-export const suite=digest(JSON.stringify([examId,questions]));
+export {suite};
 export function parseAnswer(line,q){
   const raw=JSON.parse(line);
-  if(Object.keys(raw).length!==6)throw Error("Wrong field count");
   const [s]=validateRecords({scenes:[raw]},{disallowedExactUserNeeds:[q.product]},1);
   if(s.locationConcept!==q.location||s.userNeed!==q.task)throw Error("Wrong target");
   assertSceneDemandCue(q.task,s.consumerMoment,s.environment,s.interaction);

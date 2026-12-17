@@ -2,7 +2,7 @@ import { sceneLessonPrompt } from "./scene-demand-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteFile, atomicWriteJson } from "../utils/atomic-file.js";
-import { digest, feedbackRows, feedbackStamp } from "./scene-learning.js";
+import { digest, feedbackRows, feedbackStamp, productKey, isHoldout } from "./scene-learning.js";
 import { chooseFive, criteria, eligible, type RatedScene } from "./scene-selection-rules.js";
 
 type Row = ReturnType<typeof feedbackRows>[number];
@@ -10,9 +10,6 @@ type Pair = { product: string; good: RatedScene; bad: RatedScene };
 const vector = (s: RatedScene) => criteria.map(k => s.scores[k] / 10);
 const dot = (w: number[], x: number[]) => w.reduce((sum,a,i) => sum + a*x[i], 0);
 const margin = (pair: Pair) => vector(pair.good).map((v,i) => v - vector(pair.bad)[i]);
-const productKey = (r: Row) => digest(r.c.product.trim().toLowerCase());
-const holdout = (product: string) => parseInt(product.slice(0,8),16) % 5 === 0;
-
 export function trainingData(root: string, version: string) {
   const rows = feedbackRows(root).filter(r => r.c.version === version);
   const sets = new Map<string, Row[]>(), pairs: Pair[] = [];
@@ -23,7 +20,7 @@ export function trainingData(root: string, version: string) {
   }
   const examples = new Map<string, {product: string; messages: object[]}>();
   for (const group of sets.values()) {
-    const c = group[0].c, product = productKey(group[0]);
+    const c = group[0].c, product = productKey(group[0].c.product);
     const accepted = group.filter(r => r.f.verdict === "accept" && eligible(r.item));
     for (const good of accepted) {
       for (const bad of group.filter(r => r.f.verdict === "reject" && eligible(r.item))) {
@@ -50,7 +47,7 @@ export function exportLessons(root:string, version:string) {
     if (!c.lesson || f.verdict!=="accept" || !eligible(item)) continue;
     const origin=c.lesson.origins[item.id].source;
     if(origin==="original") continue;
-    const product=productKey(row);
+    const product=productKey(row.c.product);
     const messages=[
       {role:"user",content:sceneLessonPrompt(c.product,c.task,item.scene.locationConcept)},
       {role:"assistant",content:JSON.stringify(item.scene)}
@@ -62,7 +59,7 @@ export function exportLessons(root:string, version:string) {
   const dir=path.join(root,"lesson-exports",digest(JSON.stringify([version,items])));
   const counts:Record<string,number>={};
   for(const split of ["train","holdout"]){
-    const lines=items.filter(r=>holdout(r.product)===(split==="holdout")).map(r=>JSON.stringify({messages:r.messages}));
+    const lines=items.filter(r=>isHoldout(r.product)===(split==="holdout")).map(r=>JSON.stringify({messages:r.messages}));
     counts[split]=lines.length;
     atomicWriteFile(path.join(dir,split+".jsonl"),lines.length?lines.join("\n")+"\n":"");
   }
@@ -76,7 +73,7 @@ export function exportDataset(root: string, version: string) {
   const dir = path.join(root, "exports", digest(JSON.stringify(examples)));
   const counts: Record<string,number> = {};
   for (const key of ["train","holdout"]) {
-    const lines = examples.filter(e => holdout(e.product) === (key === "holdout"))
+    const lines = examples.filter(e => isHoldout(e.product) === (key === "holdout"))
       .map(e => JSON.stringify({ messages:e.messages }));
     counts[key] = lines.length;
     atomicWriteFile(path.join(dir,key+".jsonl"), lines.length ? lines.join("\n")+"\n" : "");
@@ -87,7 +84,7 @@ export function exportDataset(root: string, version: string) {
 
 // This small local preference ranker never modifies the generative model or its acceptance gates.
 export function fitPreferences(pairs: Pair[]) {
-  const train = pairs.filter(p => !holdout(p.product)), test = pairs.filter(p => holdout(p.product));
+  const train = pairs.filter(p => !isHoldout(p.product)), test = pairs.filter(p => isHoldout(p.product));
   if (new Set(train.map(p=>p.product)).size < 3 || new Set(test.map(p=>p.product)).size < 2) {
     throw new Error("Insufficient distinct products for both preference training and holdout.");
   }
