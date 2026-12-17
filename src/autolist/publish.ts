@@ -1,3 +1,4 @@
+import { doudianHoldIn, rethrowDoudianHold } from "../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { runPublishFromSpuJob } from "../business/publish-from-spu.js";
@@ -980,6 +981,7 @@ export async function publishDistributedProducts(options: {
       decision = evaluatePublishResult(resultSummary);
     }
     while (requiresPostSubmitListVerification(decision, resultSummary)) {
+      if (doudianHoldIn(decision.issue)) break;
       options.assertNotPaused?.();
       let listVerification: DoudianProductListVerificationResult | undefined;
       try {
@@ -989,6 +991,7 @@ export async function publishDistributedProducts(options: {
           title: metadata.title || ""
         });
       } catch (error) {
+        rethrowDoudianHold(error);
         const message = `Doudian list full-title verification failed after uncertain final submit: ${error instanceof Error ? error.message : String(error)}`;
         logInfo(message);
         options.onProgress?.(message);
@@ -1133,7 +1136,7 @@ export async function publishDistributedProducts(options: {
       options.onProgress?.(
         `Publish failed: ${path.basename(productFolder)} (${path.basename(shopFolder)}) - ${publishResult.message}`
       );
-      clearCheckpoint(checkpointFile);
+      if (!doudianHoldIn(decision.issue)) clearCheckpoint(checkpointFile);
       if (["not_checked", "submit_accepted_unconfirmed", "needs_manual_review"].includes(decision.finalVerifyStatus)) {
         openedCircuit = {
           signature: `publish:${decision.errorClass || decision.finalVerifyStatus}`,

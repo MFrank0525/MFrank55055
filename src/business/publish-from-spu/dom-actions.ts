@@ -1,3 +1,5 @@
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
+import { pressDoudianEscape, assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import type { Locator, Page } from "playwright";
 import { clickLocatorWithTransientUiRecovery } from "./browser-session.js";
 
@@ -6,13 +8,17 @@ export async function clickVisibleText(page: Page, text: string): Promise<boolea
   if (!(await target.count())) {
     return false;
   }
-  return clickLocatorWithTransientUiRecovery(target, 3000).then(() => true).catch(() => false);
+  return clickLocatorWithTransientUiRecovery(target, 3000).then(() => true).catch(error => {
+    rethrowDoudianHold(error);
+    return false;
+  });
 }
 
 export async function clickRadioByLabel(page: Page, labelText: string): Promise<boolean> {
+  await assertDoudianAccess(page);
   const radio = page.getByRole("radio", { name: labelText }).first();
   if (await radio.count()) {
-    await clickLocatorWithTransientUiRecovery(radio, 3000).catch(() => {});
+    await clickLocatorWithTransientUiRecovery(radio, 3000);
     return true;
   }
 
@@ -212,10 +218,11 @@ export async function dismissTransientOverlays(page: Page): Promise<void> {
     if (page.isClosed()) {
       return;
     }
-    await page.keyboard.press("Escape").catch(() => {});
+    await pressDoudianEscape(page);
     await page.waitForTimeout(250);
   }
 
+  await assertDoudianAccess(page);
   await dismissDoudianGuideOverlays(page);
 
   const cropDialogVisible = await page.evaluate(() => {

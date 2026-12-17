@@ -1,3 +1,4 @@
+import { accessHolds, doudianHoldIn, doudianHoldMessage } from "../../browser/doudian-access-rules.js";
 import {
   evaluateHealthFoodPublishRules,
   type HealthFoodPublishRuleInput,
@@ -678,6 +679,8 @@ export function isPreSubmitMainImageUploadFailure(message: string): boolean {
 }
 
 export function classifyPublishFailure(message: string): string {
+  const hold = doudianHoldIn(message);
+  if (hold) return hold;
   const text = normalizeVisibleText(message);
   if (!text) return "";
   if (text.includes("Feishucontrolledspec-template/pricecardinalitymismatch")) {
@@ -1060,6 +1063,7 @@ export function shouldStopPublishBatchAfterFailure(
     "category_advice_form_rebuild_required",
     "health_food_specification_not_ready",
     "health_food_packaging_label_not_ready",
+    ...accessHolds,
     "doudian_login_required",
     "shop_context_mismatch",
     "spec_template_configuration_missing",
@@ -1096,6 +1100,15 @@ export function shouldStopPublishBatchAfterFailure(
 export function evaluatePublishResult(input: PublishResultRuleInput): PublishResultRuleDecision {
   const message = input.message || "";
   const publishIssue = input.publishIssue || "";
+  const hold = doudianHoldIn(message) || doudianHoldIn(publishIssue);
+  if (hold) {
+    return {
+      safelyPublished: false,
+      finalVerifyStatus: input.publishClickAttempted ? "submit_accepted_unconfirmed" : "not_checked",
+      errorClass: input.publishClickAttempted ? "final_publish_state_uncertain" : hold,
+      issue: doudianHoldMessage(hold)
+    };
+  }
   const issueText = publishIssue || message;
   const errorClass = classifyPublishFailure(issueText);
   if (input.ok === true && input.status === "published" && input.publishClicked === true) {

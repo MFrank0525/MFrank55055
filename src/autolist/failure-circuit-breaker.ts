@@ -1,3 +1,4 @@
+import { accessHolds } from "../browser/doudian-access-rules.js";
 export interface PublishFailureCircuitState {
   signature: string;
   consecutive: number;
@@ -12,6 +13,7 @@ const IMMEDIATE_FAILURE_CLASSES = new Set([
   "price_inventory_not_ready",
   "detail_qualification_not_ready",
   "main_image_shape_invalid",
+  ...accessHolds,
   "doudian_login_required",
   "shop_context_mismatch",
   "spec_template_configuration_missing",

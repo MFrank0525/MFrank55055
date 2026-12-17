@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Dialog, Locator, Page } from "playwright";
@@ -23,41 +24,20 @@ export function isNavigationContextDestroyedError(error: unknown): boolean {
   return /Execution context was destroyed|Cannot find context|Most likely because of a navigation/i.test(message);
 }
 
-export function isTransientLocatorActionabilityError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /locator\.(?:click|scrollIntoViewIfNeeded): Timeout|waiting for element to be (?:visible, enabled and )?stable|attempting scroll into view action/i.test(
-    message
-  );
-}
-
-/**
- * Doudian frequently keeps otherwise actionable controls in a small layout
- * animation. Playwright then waits for geometric stability until its timeout,
- * even though the exact DOM control is visible and enabled. Keep the normal
- * trusted click first, but recover that one narrow failure with an identity-
- * preserving DOM click. Every caller must still verify the resulting UI state.
- */
+// Playwright waits for visibility, stability and pointer access. A timeout
+// can occur after dispatch, so never replay a click via element.click().
 export async function clickLocatorWithTransientUiRecovery(
   locator: Locator,
   timeoutMs = 3000
-): Promise<"playwright" | "dom_recovery"> {
-  await locator.evaluate((node) => node.scrollIntoView({ block: "center", inline: "nearest" })).catch(() => {});
+): Promise<"playwright"> {
+  const page = locator.page();
+  await assertDoudianAccess(page);
   try {
     await locator.click({ timeout: timeoutMs });
     return "playwright";
   } catch (error) {
-    if (!isTransientLocatorActionabilityError(error)) {
-      throw error;
-    }
-    await locator.evaluate((node) => {
-      const element = node as HTMLElement;
-      if (element.getAttribute("aria-disabled") === "true" || element.hasAttribute("disabled")) {
-        throw new Error("Refusing DOM recovery click on a disabled control.");
-      }
-      element.scrollIntoView({ block: "center", inline: "nearest" });
-      element.click();
-    });
-    return "dom_recovery";
+    if (!page.isClosed()) await assertDoudianAccess(page);
+    throw error;
   }
 }
 
@@ -91,8 +71,9 @@ export async function fillAndCommitLocator(
 ): Promise<string> {
   const expected = value.trim();
   await clickLocatorWithTransientUiRecovery(locator);
-  await locator.fill("");
+  await assertDoudianAccess(locator.page());
   await locator.fill(value);
+  await assertDoudianAccess(locator.page());
   await locator.press(commitKey);
   const readBack = (await locator.inputValue()).trim();
   if (readBack !== expected) {
@@ -102,6 +83,7 @@ export async function fillAndCommitLocator(
 }
 
 export async function gotoWithTolerance(page: Page, url: string, waitMs = 3500): Promise<void> {
+  await assertDoudianAccess(page);
   try {
     await page.goto(url, { waitUntil: "domcontentloaded" });
   } catch (error) {
@@ -111,6 +93,7 @@ export async function gotoWithTolerance(page: Page, url: string, waitMs = 3500):
     }
   }
   await page.waitForTimeout(waitMs);
+  await assertDoudianAccess(page);
 }
 
 export async function savePageScreenshot(page: Page, runtimeDir: string, fileName: string): Promise<string> {

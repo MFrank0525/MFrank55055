@@ -1,3 +1,4 @@
+import { doudianHoldIn, doudianHoldMessage } from "../browser/doudian-access-rules.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -505,6 +506,10 @@ async function waitForDoudianLoginRecovery(reason: string, ownedBatchFingerprint
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (doudianHoldIn(message)) {
+        clearExternalServiceWait();
+        throw error;
+      }
       writeWaitState("doudian_login_wait", isDoudianLoginRequiredFailure(message) ? reason : message, retryDelayMs, attempt);
     } finally {
       clearInterval(loginProbeHeartbeat);
@@ -838,6 +843,12 @@ async function main(): Promise<void> {
         ? `child made no progress before watchdog timeout during ${failureProgress.activeStep || "unknown"}: ${failureProgress.activeMessage || ""}`.trim()
         : latestFailureMessage();
     const publishAttemptState: PublishAttemptState = latestPendingPublishAttemptState();
+    const hold = doudianHoldIn(failureMessage);
+    if (hold) {
+      console.error(doudianHoldMessage(hold));
+      process.exitCode = 1;
+      return;
+    }
     if (isDoudianLoginRequiredFailure(failureMessage)) {
       const resumePrepared = prepareResumeJob();
       const failedBeforePaidWork = childMode === "full" && /preflight/i.test(`${failureProgress.activeStep || ""} ${failureProgress.activeMessage || ""}`);

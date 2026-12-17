@@ -1,3 +1,4 @@
+import { assertDoudianWorkspace, watchDoudianAccess } from "./doudian-access-action.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -380,13 +381,18 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
 
     const existingContext = browser.contexts()[0];
     if (existingContext) {
+      watchDoudianAccess(existingContext);
+      await assertDoudianWorkspace(existingContext);
       await installGptPlusQuotaGuard(existingContext);
       await ensureWorkspacePages(existingContext);
+      await assertDoudianWorkspace(existingContext);
       return existingContext;
     }
     const context = await browser.newContext();
+    watchDoudianAccess(context);
     await installGptPlusQuotaGuard(context);
     await ensureWorkspacePages(context);
+    await assertDoudianWorkspace(context);
     return context;
   } catch (error) {
     releaseBrowserProfileLease({ leaseFile: browserProfileLeaseFile });

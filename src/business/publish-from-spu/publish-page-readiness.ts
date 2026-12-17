@@ -1,3 +1,5 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import type { Page } from "playwright";
 import { launchPersistentBrowser } from "../../browser/launch.js";
 import { evaluatePublishCreatePageReadiness } from "./publish-rules.js";
@@ -119,6 +121,7 @@ export async function waitForPublishCreatePageReady(
       page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {}),
       page.waitForTimeout(1800 + attempt * 600).catch(() => {})
     ]);
+    await assertDoudianAccess(page);
     const health = await getPublishCreatePageHealth(page).catch(() => ({
       usable: false,
       bodyTextLength: 0,
@@ -139,6 +142,7 @@ export async function waitForPublishCreatePageReady(
     }
     await savePageScreenshot(page, runtimeDir, `${label}-publish-page-not-ready-${attempt + 1}.png`).catch(() => "");
     if (attempt < maxAttempts - 1) {
+      await assertDoudianAccess(page);
       const usedPlatformRefresh = readiness.issue.includes("recoverable data/network error")
         && await recoverPublishDataErrorSurface(page).catch(() => false);
       if (usedPlatformRefresh) {
@@ -149,7 +153,7 @@ export async function waitForPublishCreatePageReady(
         if (page.url().includes("/ffa/g/create")) {
           await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
         } else if (publishPageUrl) {
-          await gotoWithTolerance(page, publishPageUrl, 2500).catch(() => {});
+          await gotoWithTolerance(page, publishPageUrl, 2500).catch(rethrowDoudianHold);
         }
       }
       await page.waitForTimeout(2200 + attempt * 700).catch(() => {});
@@ -171,6 +175,7 @@ export async function assertPublishMutationBoundaryReady(
       allowPageNavigationRecovery: false
     });
   } catch (error) {
+    rethrowDoudianHold(error);
     const message = error instanceof Error ? error.message : String(error);
     if (/Doudian login is required|扫码登录|login required/i.test(message)) {
       const screenshotFile = await savePageScreenshot(page, runtimeDir, `${label}-doudian-login-required.png`).catch(() => "");

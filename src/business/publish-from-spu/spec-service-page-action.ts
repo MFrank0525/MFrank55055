@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -413,27 +414,32 @@ async function clickSpecTemplateOptionByDomStructure(page: Page, keywords: strin
     throw new Error(`Spec template option marker was not unique before click: actual=${await initialOption.count()}`);
   }
   try {
-    await initialOption.first().click({ timeout: 1500 });
-    return initial.label;
+    await assertDoudianAccess(page);
+    await initialOption.first().click({ timeout: 1500, trial: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/intercepts pointer events|element is not stable|element is not visible|Timeout/i.test(message)) {
       throw error;
     }
-  }
 
-  await page.keyboard.press("Escape").catch(() => {});
-  await dismissTransientOverlays(page).catch(() => {});
-  const reopenTarget = await findSpecTemplateDropdownClickTargetOnPage(page);
-  await reopenTarget.click({ timeout: 1500 });
-  await page.waitForTimeout(100);
-  const retry = await waitForVisibleSpecTemplateOption(page, keywords);
-  const retryOption = retry?.locator;
-  if (!retry || !retryOption || (await retryOption.count()) !== 1 || !(await retryOption.first().isVisible().catch(() => false))) {
-    throw new Error(`Spec template option was not uniquely visible after intercepted click recovery: keywords=${keywords.join("/")}`);
+    await assertDoudianAccess(page);
+    await page.keyboard.press("Escape").catch(() => {});
+    await dismissTransientOverlays(page).catch(() => {});
+    const reopenTarget = await findSpecTemplateDropdownClickTargetOnPage(page);
+    await reopenTarget.click({ timeout: 1500 });
+    await page.waitForTimeout(100);
+    const retry = await waitForVisibleSpecTemplateOption(page, keywords);
+    const retryOption = retry?.locator;
+    if (!retry || !retryOption || (await retryOption.count()) !== 1 || !(await retryOption.first().isVisible().catch(() => false))) {
+      throw new Error(`Spec template option was not uniquely visible after intercepted click recovery: keywords=${keywords.join("/")}`);
+    }
+    await assertDoudianAccess(page);
+    await retryOption.first().click({ timeout: 1500 });
+    return retry.label;
   }
-  await retryOption.first().click({ timeout: 1500, force: true });
-  return retry.label;
+  await assertDoudianAccess(page);
+  await initialOption.first().click({ timeout: 1500 });
+  return initial.label;
 }
 
 async function chooseSpecTemplateKeywordFromDropdown(page: Page, keyword: string): Promise<string> {

@@ -1,3 +1,4 @@
+import { assertDoudianWorkspace } from "../../browser/doudian-access-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -247,6 +248,7 @@ export async function runPublishFlow(
         "publish-initial"
       );
     } catch (error) {
+      await assertDoudianWorkspace(context);
       if (error instanceof PublishCreatePageReopenRequiredError && createPageResetAttempt < 2) {
         logWarn(`Publish create page was unusable after SPU query; reopening from platform SPU. issue=${error.message}`);
         await closeCreatePagesExcept(context, []).catch(() => {});
@@ -360,6 +362,7 @@ export async function runPublishFlow(
         await resolveCategoryAdviceOverlaySafely(page);
         graphicResult = await runCurrentGraphicAction();
       } catch (error) {
+        await assertDoudianWorkspace(context);
         if (!isCategoryAdviceFormRebuildRequiredError(error)) {
           throw error;
         }
@@ -485,6 +488,7 @@ export async function runPublishFlow(
     try {
       serviceResult = await runCurrentServiceAction();
     } catch (error) {
+      await assertDoudianWorkspace(context);
       if (!(await recoverLateCategoryAdvice())) throw error;
       serviceResult = await runCurrentServiceAction();
     }
@@ -555,6 +559,7 @@ export async function runPublishFlow(
       stages
     };
   } catch (error) {
+    await assertDoudianWorkspace(context);
     if (isCategoryAdviceFormRebuildRequiredError(error) && !finalSubmitStarted) {
       if (!createPageUrl || samePageCategoryRebuildAttempt >= 2) {
         const recoveryTarget = error instanceof CategoryAdviceRecoveredError ? error.originalCategory : error.expectedSpu;

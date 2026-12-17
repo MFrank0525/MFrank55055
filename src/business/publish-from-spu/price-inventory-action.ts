@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import type { Locator, Page } from "playwright";
 import { evaluatePriceInventoryRowCardinality, type PriceInventoryRowValue } from "./price-inventory-rules.js";
 import { fillAndCommitLocator, savePageScreenshot } from "./browser-session.js";
@@ -283,6 +284,7 @@ async function fillVisiblePriceInventoryRowByTableDom(
   const stockInput = row.locator("input").nth(target.stockInputIndex);
 
   await priceInput.scrollIntoViewIfNeeded().catch(() => {});
+  await assertDoudianAccess(page);
   await priceInput.click({ timeout: 3000 }).catch(() => {});
   await priceInput.fill(expectedPriceText, { timeout: 3000 }).catch(() => {});
   let currentPriceValue = await priceInput.inputValue().catch(() => "");
@@ -291,6 +293,7 @@ async function fillVisiblePriceInventoryRowByTableDom(
   }
 
   await stockInput.scrollIntoViewIfNeeded().catch(() => {});
+  await assertDoudianAccess(page);
   await stockInput.click({ timeout: 3000 }).catch(() => {});
   await stockInput.fill(expectedStockText, { timeout: 3000 }).catch(() => {});
   let currentStockValue = await stockInput.inputValue().catch(() => "");

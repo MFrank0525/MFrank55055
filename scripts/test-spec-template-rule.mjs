@@ -381,8 +381,8 @@ assert.match(
 );
 assert.match(
   publishSource,
-  /async function clickSpecTemplateOptionByDomStructure[\s\S]*click\(\{ timeout: 1500 \}\)[\s\S]*intercepts pointer events[\s\S]*waitForVisibleSpecTemplateOption\(page, keywords\)[\s\S]*count\(\)[\s\S]*click\(\{ timeout: 1500, force: true \}\)/,
-  "spec template option clicking must retry the same exact visible option with a verified force click when a transient sticky table intercepts it"
+  /async function clickSpecTemplateOptionByDomStructure[\s\S]*click\(\{ timeout: 1500, trial: true \}\)[\s\S]*intercepts pointer events[\s\S]*waitForVisibleSpecTemplateOption\(page, keywords\)[\s\S]*count\(\)[\s\S]*assertDoudianAccess\(page\)[\s\S]*click\(\{ timeout: 1500 \}\)/,
+  "spec template option clicking must recover only from an intercepted trial and use an actionable exact option"
 );
 assert.doesNotMatch(
   publishSource.slice(

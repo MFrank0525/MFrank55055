@@ -1,3 +1,5 @@
+import { pressDoudianEscape, assertDoudianAccess } from "../../browser/doudian-access-action.js";
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -145,6 +147,7 @@ async function readCurrentShopNameFromMenu(page: Page): Promise<string> {
 }
 
 async function isDoudianLoginRequired(page: Page): Promise<boolean> {
+  await assertDoudianAccess(page);
   return evaluateAfterNavigationSettles(page, () => page.evaluate(() => {
     if (!document.body) {
       throw new Error("Doudian document body is temporarily unavailable during navigation.");
@@ -157,7 +160,7 @@ async function confirmDoudianLoginRequired(page: Page): Promise<boolean> {
   if (!(await isDoudianLoginRequired(page))) {
     return false;
   }
-  await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000).catch(() => {});
+  await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000).catch(rethrowDoudianHold);
   await page.waitForTimeout(1500);
   return isDoudianLoginRequired(page);
 }
@@ -245,14 +248,15 @@ async function clickTopRightShopMenu(page: Page): Promise<boolean> {
     });
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    await assertDoudianAccess(page);
+    if (await menuVisible()) return true;
     const headerShopMenu = page
       .locator(".headerShopName, [class*='headerShopName'], [class*='userName']")
-      .filter({ hasText: /店/ })
-      .first();
-    const locatorClicked = await headerShopMenu.click({ timeout: 3000 }).then(() => true).catch(() => false);
-    await page.waitForTimeout(700 + attempt * 250);
-    if (locatorClicked && await menuVisible()) {
-      return true;
+      .filter({ hasText: /店/, visible: true });
+    if (await headerShopMenu.count()) {
+      await headerShopMenu.first().click({ timeout: 3000 });
+      await page.waitForTimeout(700 + attempt * 250);
+      return menuVisible();
     }
 
     const clicked = await page.evaluate(() => {
@@ -430,6 +434,7 @@ async function isShopSwitchEntryVisible(page: Page): Promise<boolean> {
 }
 
 async function clickShopSwitchEntry(page: Page): Promise<boolean> {
+  await assertDoudianAccess(page);
   const switchEntries = page.getByText("切换组织/店铺", { exact: true });
   const switchEntryCount = await switchEntries.count().catch(() => 0);
   for (let index = switchEntryCount - 1; index >= 0; index -= 1) {
@@ -437,11 +442,9 @@ async function clickShopSwitchEntry(page: Page): Promise<boolean> {
     if (!(await entry.isVisible().catch(() => false))) {
       continue;
     }
-    const clicked = await entry.click({ timeout: 3000 }).then(() => true).catch(() => false);
-    if (clicked) {
-      await page.waitForTimeout(900);
-      return true;
-    }
+    await entry.click({ timeout: 3000 });
+    await page.waitForTimeout(900);
+    return true;
   }
 
   const clicked = await page.evaluate(() => {
@@ -489,11 +492,13 @@ async function clickShopSwitchEntry(page: Page): Promise<boolean> {
 }
 
 async function recoverTransientShopSwitchError(page: Page): Promise<boolean> {
+  await assertDoudianAccess(page);
   const errorDialogs = page
     .locator("div[role='dialog'], div[aria-modal='true'], .semi-modal, .ant-modal, .ecom-g-modal, [class*='modal']")
     .filter({ hasText: "似乎出现了一些错误" });
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assertDoudianAccess(page);
     const dialogCount = await errorDialogs.count().catch(() => 0);
     let errorDialog: Locator | null = null;
     for (let index = 0; index < dialogCount; index += 1) {
@@ -705,6 +710,7 @@ async function selectShopFromDialogExact(page: Page, expectedShopName: string): 
   const normalizeText = (value: string): string => value.replace(/\s+/g, "").trim();
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
+    await assertDoudianAccess(page);
     const visibleCardCount = await cards.count().catch(() => 0);
     for (let index = 0; index < visibleCardCount; index += 1) {
       const card = cards.nth(index);
@@ -881,6 +887,7 @@ async function selectShopFromDialogByVisibleText(page: Page, expectedShopName: s
 }
 
 export async function selectShopFromDialog(page: Page, expectedShopName: string): Promise<boolean> {
+  await assertDoudianAccess(page);
   const visibleTextMatched = await selectShopFromDialogByVisibleText(page, expectedShopName);
   if (visibleTextMatched) {
     return true;
@@ -921,6 +928,7 @@ export async function selectShopFromDialog(page: Page, expectedShopName: string)
   await page.waitForTimeout(500);
   const normalizedExpected = normalizeShopName(expectedShopName);
   for (let attempt = 0; attempt < 16; attempt += 1) {
+    await assertDoudianAccess(page);
     if (await selectShopFromDialogByVisibleText(page, expectedShopName)) {
       return true;
     }
@@ -1062,6 +1070,7 @@ export async function selectShopFromDialog(page: Page, expectedShopName: string)
 }
 
 async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFolder: string): Promise<string> {
+  await assertDoudianAccess(page);
   const expectedShopName = resolveExpectedShopName(shopFolder);
   if (!expectedShopName) {
     return "";
@@ -1079,6 +1088,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
   }
   let lastActual = currentBefore || "";
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    await assertDoudianAccess(page);
     await dismissKnownShopSwitchInformationalOverlay(page);
     const currentFromHeader = normalizeShopName(await detectCurrentShopName(page));
     if (isExpectedShopContext(currentFromHeader, expectedShopName)) {
@@ -1094,7 +1104,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         );
       }
       await page.waitForLoadState("domcontentloaded").catch(() => {});
-      await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(() => {});
+      await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(rethrowDoudianHold);
       await waitForTopRightShopMenuAnchor(page, 10000 + attempt * 2000).catch(() => false);
       const verificationMenuOpened = await clickTopRightShopMenu(page).catch(() => false);
       const selectedShopName = normalizeShopName(
@@ -1102,7 +1112,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
           ? await readCurrentShopNameFromMenu(page)
           : await detectCurrentShopName(page)
       );
-      await page.keyboard.press("Escape").catch(() => {});
+      await pressDoudianEscape(page);
       if (selectedShopName && selectedShopName.includes(expectedShopName)) {
         return selectedShopName;
       }
@@ -1115,7 +1125,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
     }
     const anchorReady = await waitForTopRightShopMenuAnchor(page, 10000 + attempt * 3000);
     if (!anchorReady) {
-      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000 + attempt * 1500).catch(() => {});
+      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000 + attempt * 1500).catch(rethrowDoudianHold);
       await waitForTopRightShopMenuAnchor(page, 8000 + attempt * 2000).catch(() => false);
     }
     const menuOpened = await clickTopRightShopMenu(page);
@@ -1127,8 +1137,8 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         );
       }
       if (attempt < 2) {
-        await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(() => {});
-        await page.keyboard.press("Escape").catch(() => {});
+        await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
+        await pressDoudianEscape(page);
         await page.waitForTimeout(1000);
         continue;
       }
@@ -1147,12 +1157,12 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
       switchEntryVisible: await isShopSwitchEntryVisible(page)
     });
     if (initialSwitchDecision.action === "already_in_target_shop") {
-      await page.keyboard.press("Escape").catch(() => {});
+      await pressDoudianEscape(page);
       return currentFromMenuBeforeSwitch || expectedShopName;
     }
     if (initialSwitchDecision.action === "retry_menu" && attempt < 2) {
-      await page.keyboard.press("Escape").catch(() => {});
-      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(() => {});
+      await pressDoudianEscape(page);
+      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
       await page.waitForTimeout(1000);
       continue;
     }
@@ -1175,7 +1185,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         switchEntryVisible: false
       });
       if (finalSwitchDecision.action === "already_in_target_shop") {
-        await page.keyboard.press("Escape").catch(() => {});
+        await pressDoudianEscape(page);
         return currentFromMenu || currentFromHeaderAfterMenu || currentFromHeader || expectedShopName;
       }
       await saveShopSwitchDomSnapshot(page, runtimeDir, "shop-switch-entry-missing.html").catch(() => "");
@@ -1199,7 +1209,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
       await savePageScreenshot(page, runtimeDir, `shop-switch-dialog-loading-${attempt + 1}.png`).catch(() => "");
       if (attempt < 2) {
         logWarn(`shop chooser remained loading; retrying from canonical page (${attempt + 1}/3)`);
-        await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(() => {});
+        await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(rethrowDoudianHold);
         await page.waitForLoadState("domcontentloaded").catch(() => {});
         await page.waitForTimeout(1000 + attempt * 500);
         continue;
@@ -1249,9 +1259,9 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         `shop chooser vanished before target verification; retrying from canonical page (${attempt + 1}/3)`
       );
       await page.waitForLoadState("domcontentloaded").catch(() => {});
-      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(() => {});
+      await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
       await page.waitForTimeout(1000 + attempt * 500);
-      await page.keyboard.press("Escape").catch(() => {});
+      await pressDoudianEscape(page);
       continue;
     }
     if (selectionDecision.action !== "selected") {
@@ -1278,15 +1288,15 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
       const currentFromMenu = normalizeShopName(await readCurrentShopNameFromMenu(page));
       currentAfter = currentFromMenu || normalizeShopName(await detectCurrentShopName(page));
       if (currentAfter && currentAfter.includes(expectedShopName)) {
-        await page.keyboard.press("Escape").catch(() => {});
+        await pressDoudianEscape(page);
         return currentAfter || expectedShopName;
       }
-      await page.keyboard.press("Escape").catch(() => {});
+      await pressDoudianEscape(page);
     }
     lastActual = currentAfter || "";
-    await gotoWithTolerance(page, PLATFORM_SPU_URL, 3000).catch(() => {});
+    await gotoWithTolerance(page, PLATFORM_SPU_URL, 3000).catch(rethrowDoudianHold);
     await page.waitForTimeout(1000);
-    await page.keyboard.press("Escape").catch(() => {});
+    await pressDoudianEscape(page);
     await page.waitForTimeout(500);
   }
 
@@ -1299,7 +1309,9 @@ export async function ensureShopContext(page: Page, runtimeDir: string, shopFold
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      return await ensureShopContextAttempt(page, runtimeDir, shopFolder);
+      const shop = await ensureShopContextAttempt(page, runtimeDir, shopFolder);
+      await assertDoudianAccess(page);
+      return shop;
     } catch (error) {
       lastError = error;
       if (!isNavigationContextDestroyedError(error) || attempt === 3) {

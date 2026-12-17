@@ -1,4 +1,4 @@
-import { enqueue,queueCounts } from "../dist/src/autolist/scene-queue-action.js";
+import { enqueue,pendingTeacherCases,queueCounts } from "../dist/src/autolist/scene-queue-action.js";
 import { teacherRequest } from "../dist/src/autolist/scene-lesson-action.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,6 +20,8 @@ const parents=cases.filter(id=>{
   return !c.lesson && c.version===version;
 });
 const taught=new Set(cases.map(id=>loadCase(library,id).lesson?.parent).filter(Boolean));
+const pending=pendingTeacherCases(library);
+const needsRequest=id=>parents.includes(id)&&!taught.has(id)&&!pending.has(id);
 function writeReview() {
   const feedback = feedbackRows(library);
   const list = cases.map(caseId=>{
@@ -28,7 +30,7 @@ function writeReview() {
     const sources={adapter:"千问专项权重",teacher:"DeepSeek",practice:"千问练习",original:"千问原作",trial:"千问经验试用"};
     const winners=c.selected.map(id=>sources[origin(id)]);
     return {caseId, product:c.product, lesson:!!c.lesson, winners,
-      request:parents.includes(caseId)&&!taught.has(caseId)?teacherRequest(library,caseId).prompt:null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
+      pending:pending.has(caseId), request:needsRequest(caseId)?teacherRequest(library,caseId):null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
       id:r.id, scene:r.scene,
       source:c.lesson ? (c.lesson.origins[r.id].source==="teacher" ?
         "DeepSeek 场景 · 结构化摘录 "+c.lesson.references[c.lesson.origins[r.id].index-1] : c.lesson.origins[r.id].source==="practice"?"千问学习后新作":"千问独立候选") : sources[origin(r.id)], reason:r.reason, score:r.total, eligible:eligible(r),
@@ -46,18 +48,20 @@ for(const c of cases){
  const d=add(document.body,'details','');d.open=c.current&&(c.lesson||c.selected.length>0);
  add(d,'summary',c.product+(c.lesson?' · 联合教学':' · 独立规划')+' · '+(c.selected.length?'已选 '+c.selected.length+' 条':'未成组')+' · '+c.caseId.slice(0,8));
  if(c.winners.length){const stats=add(d,'details','');add(stats,'summary','查看入选来源');add(stats,'p',c.winners.join(' · '))}
+ if(c.pending)add(d,'p','回答已入队，等待本机学习，无需再次提问。');
  if(c.request){
    const panel=add(d,'details','');add(panel,'summary','待教学 · 同一 DeepSeek 话题使用');
-   const txt=add(panel,'textarea',c.request);txt.readOnly=true;txt.rows=6;txt.style.width='96%';
+   add(panel,'p','只在原网页、原话题逐条提交。先核对关联码，等待上一条完整答复。遇验证或限流请暂停，按平台提示处理，勿刷新重发。');
+   const txt=add(panel,'textarea',c.request.prompt);txt.readOnly=true;txt.rows=6;txt.style.width='96%';
    add(panel,'button','选择完整提问').onclick=()=>txt.select();
    const answer=add(panel,'textarea','');answer.rows=5;answer.style.width='96%';answer.placeholder='粘贴该话题返回的 JSON';
    add(panel,'button','下载老师回答').onclick=()=>{
      try{
        const parsed=JSON.parse(answer.value);
-       if(!parsed.ticket||!Array.isArray(parsed.scenes)||parsed.scenes.length!==5)throw Error();
+       if(parsed.ticket!==c.request.ticket||!Array.isArray(parsed.scenes)||parsed.scenes.length!==5)throw Error();
        const link=document.createElement('a');link.download='scene-teacher.json';
        link.href=URL.createObjectURL(new Blob([JSON.stringify(parsed)],{type:'application/json'}));link.click();
-     }catch{alert('请粘贴完整 JSON，包含 ticket 和五条 scenes')}
+     }catch{alert('请核对本商品的关联码，粘贴原话题的完整 JSON 和五条 scenes')}
    };
    add(panel,'p','下载后在项目运行 npm run scene:learning -- learn ~/Downloads/scene-teacher.json');
  }
@@ -104,10 +108,13 @@ else if (cmd==="status") {
   const experience=fs.existsSync(exp)?fs.readdirSync(exp).filter(f=>f.endsWith(".json")).flatMap(f=>JSON.parse(fs.readFileSync(path.join(exp,f))).rows):[];
   const state=path.join(library,"image-training","state.json");
   const imageTraining=fs.existsSync(state)?JSON.parse(fs.readFileSync(state,"utf8")):{status:"collecting",train:0,holdout:0};
-  print({library,version,learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(id=>!taught.has(id)).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+  print({library,version,learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(needsRequest).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
 } else if(cmd==="queue") {
-  print(parents.filter(id=>!taught.has(id)).map(id=>({id,product:loadCase(library,id).product})));
-} else if(cmd==="request") console.log(teacherRequest(library,file).prompt);
+  print(parents.filter(needsRequest).map(id=>({id,product:loadCase(library,id).product})));
+} else if(cmd==="request") {
+  if(pending.has(file)) throw Error("该商品的回答已入队，等待本机学习，无需重复提问。");
+  console.log(teacherRequest(library,file).prompt);
+}
 else if(cmd==="learn"){
   const reply=JSON.parse(fs.readFileSync(file,"utf8"));
   const matches=parents.filter(id=>teacherRequest(library,id).ticket===reply.ticket);

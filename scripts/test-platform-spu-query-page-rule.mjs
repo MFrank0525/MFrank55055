@@ -26,8 +26,7 @@ import {
   rememberVerifiedPlatformBrandIdentity
 } from "../dist/src/business/publish-from-spu/platform-spu-query-action.js";
 import {
-  clickLocatorWithTransientUiRecovery,
-  isTransientLocatorActionabilityError
+  clickLocatorWithTransientUiRecovery
 } from "../dist/src/business/publish-from-spu/browser-session.js";
 
 const browser = await chromium.launch({ headless: true });
@@ -55,12 +54,15 @@ try {
   assert.equal(await page.locator(candidates[0].publishActionSelector).count(), 1, "The visible exact publish action must keep one stable DOM identity");
 
   await page.setContent(`
-    <style>@keyframes jitter { from { transform: translateX(0) } to { transform: translateX(2px) } }</style>
-    <button id="moving" style="animation: jitter 20ms alternate infinite" onclick="this.dataset.clicked='yes'">平台标品</button>
+    <button id="moving" onclick="this.dataset.clicked='yes'">平台标品</button>
+    <div style="position:fixed;inset:0;background:white">加载中</div>
   `);
-  const clickMode = await clickLocatorWithTransientUiRecovery(page.locator("#moving"), 150);
-  assert.equal(await page.locator("#moving").getAttribute("data-clicked"), "yes");
-  assert.ok(["playwright", "dom_recovery"].includes(clickMode));
+  const target = page.locator("#moving");
+  await assert.rejects(clickLocatorWithTransientUiRecovery(target, 250), /Timeout/);
+  assert.equal(await target.getAttribute("data-clicked"), null, "An overlay must prevent both native and fallback clicks");
+  await page.locator("div").evaluate(node => node.remove());
+  assert.equal(await clickLocatorWithTransientUiRecovery(target), "playwright");
+  assert.equal(await target.getAttribute("data-clicked"), "yes");
 
   await page.setContent(`
     <div style="display:none"><button>查询</button></div>
@@ -75,11 +77,6 @@ try {
 } finally {
   await browser.close();
 }
-
-assert.equal(
-  isTransientLocatorActionabilityError("locator.click: Timeout 5000ms exceeded - waiting for element to be visible, enabled and stable"),
-  true
-);
 
 assert.deepEqual(
   resolveExactPlatformBrandCandidateSequence("龙仕康", [

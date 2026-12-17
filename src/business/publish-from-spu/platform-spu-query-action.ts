@@ -1,3 +1,5 @@
+import { pressDoudianEscape, assertDoudianAccess, assertDoudianWorkspace } from "../../browser/doudian-access-action.js";
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -124,7 +126,7 @@ async function prepareNextPlatformBrandCandidateAttempt(input: {
       input.runtimeDir,
       `platform-spu-brand-candidate-${candidateOrdinal}-${input.missKind}-refresh-${transition.resultRefreshCount}.png`
     ).catch(() => "");
-    await gotoWithTolerance(input.page, PLATFORM_SPU_URL, 6500).catch(() => {});
+    await gotoWithTolerance(input.page, PLATFORM_SPU_URL, 6500).catch(rethrowDoudianHold);
     await input.page.waitForTimeout(1500);
   } else {
     logWarn(
@@ -218,6 +220,7 @@ export async function clickVisibleDropdownOption(
   page: Page,
   expected: string
 ): Promise<string> {
+  await assertDoudianAccess(page);
   const normalizedExpected = normalizeMatchText(expected);
   return page.evaluate((target) => {
     const elements = Array.from(document.querySelectorAll("body *"));
@@ -293,7 +296,7 @@ async function reacquireExactPlatformBrandOptionIdentities(
   expectedIdentity?: string
 ): Promise<string[]> {
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    await page.keyboard.press("Escape").catch(() => {});
+    await pressDoudianEscape(page);
     await setPlatformQueryInputValue(page, "brand", expectedBrand);
     await page.waitForTimeout(800 + attempt * 500);
     const identities = await discoverExactPlatformBrandOptionIdentities(page, expectedBrand);
@@ -362,6 +365,7 @@ async function isPlatformQueryInputAvailable(page: Page, kind: "brand" | "spu"):
 }
 
 async function setPlatformQueryInputValue(page: Page, kind: "brand" | "spu", value: string): Promise<void> {
+  await assertDoudianAccess(page);
   if (kind === "brand") {
     const focused = await page.evaluate(() => {
       const visible = (el: HTMLElement): boolean => {
@@ -637,6 +641,7 @@ async function waitForPlatformSpuQueryPageReady(page: Page, timeoutMs = 45000): 
   const startedAt = Date.now();
   let lastIssue = "";
   while (Date.now() - startedAt < timeoutMs) {
+    await assertDoudianAccess(page);
     const decision = await readPlatformSpuQueryPageSnapshot(page)
       .then((snapshot) => evaluatePlatformSpuQueryPageReadiness(snapshot))
       .catch((error) => ({
@@ -655,6 +660,7 @@ async function waitForPlatformSpuQueryPageReady(page: Page, timeoutMs = 45000): 
 export async function recoverPlatformSpuDataErrorSurface(page: Page, maxAttempts = 2): Promise<boolean> {
   let clicked = false;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    await assertDoudianAccess(page);
     const snapshot = await readPlatformSpuQueryPageSnapshot(page).catch(() => undefined);
     const normalized = (snapshot?.bodyText || "").replace(/\s+/g, "");
     const hasDataError = normalized.includes("数据异常请刷新重试")
@@ -723,6 +729,7 @@ async function ensurePlatformSpuTabActive(page: Page, runtimeDir: string): Promi
 }
 
 async function clickNextPlatformSpuResultPageByDom(page: Page): Promise<boolean> {
+  await assertDoudianAccess(page);
   return page.evaluate(() => {
     const normalize = (value: string): string => value.replace(/\s+/g, " ").trim();
     const next = Array.from(document.querySelectorAll("li, button, a, [role='button']"))
@@ -753,16 +760,16 @@ async function ensurePlatformSpuQueryPageActive(
   label: string,
   timeoutMs = 45000
 ): Promise<void> {
-  await page.keyboard.press("Escape").catch(() => {});
+  await pressDoudianEscape(page);
   await page.waitForTimeout(300);
-  await gotoWithTolerance(page, PLATFORM_SPU_URL, 3500).catch(() => {});
-  await page.keyboard.press("Escape").catch(() => {});
+  await gotoWithTolerance(page, PLATFORM_SPU_URL, 3500).catch(rethrowDoudianHold);
+  await pressDoudianEscape(page);
   const landingDecision = await readPlatformSpuQueryPageSnapshot(page)
     .then((snapshot) => evaluatePlatformSpuQueryPageReadiness(snapshot));
   if (landingDecision.issue === "Authenticated Doudian shop selection is required.") {
     await selectAuthenticatedDoudianShop(page);
-    await gotoWithTolerance(page, PLATFORM_SPU_URL, 3500).catch(() => {});
-    await page.keyboard.press("Escape").catch(() => {});
+    await gotoWithTolerance(page, PLATFORM_SPU_URL, 3500).catch(rethrowDoudianHold);
+    await pressDoudianEscape(page);
   }
   await recoverPlatformSpuDataErrorSurface(page);
   const decision = await waitForPlatformSpuQueryPageReady(page, timeoutMs);
@@ -917,6 +924,7 @@ export async function clickPlatformSpuQueryButton(page: Page, runtimeDir: string
   }
   await clickLocatorWithTransientUiRecovery(queryButton, 5000);
   await page.waitForTimeout(2500);
+  await assertDoudianAccess(page);
 }
 
 export async function queryPlatformSpu(
@@ -957,19 +965,19 @@ export async function queryPlatformSpu(
     if (!queryPageReady.ready) {
       if (retryNo < maxPlatformSpuQueryRetries) {
         await savePageScreenshot(page, runtimeDir, `platform-spu-query-page-not-ready-retry-${retryNo + 1}.png`).catch(() => "");
-        await page.keyboard.press("Escape").catch(() => {});
+        await pressDoudianEscape(page);
         let retryPage = page;
         if (retryNo >= 1) {
           const freshPage = await context.newPage();
           attachSafeDialogHandler(freshPage);
           await freshPage.bringToFront().catch(() => {});
-          await gotoWithTolerance(freshPage, PLATFORM_SPU_URL, 6500 + retryNo * 1500).catch(() => {});
+          await gotoWithTolerance(freshPage, PLATFORM_SPU_URL, 6500 + retryNo * 1500).catch(rethrowDoudianHold);
           await page.close().catch(() => {});
           await closeCreatePagesExcept(context, [freshPage]).catch(() => {});
           await closeExtraPages(context, [freshPage]).catch(() => {});
           retryPage = freshPage;
         } else {
-          await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + retryNo * 1500).catch(() => {});
+          await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + retryNo * 1500).catch(rethrowDoudianHold);
         }
         await retryPage.waitForTimeout(2000 + retryNo * 1000);
         return queryPlatformSpu(runtimeDir, request, shopFolder, retryNo + 1, brandCandidateState);
@@ -1169,7 +1177,7 @@ export async function queryPlatformSpu(
           `platform spu query returned rows unrelated to requested spu; retrying query ${retryNo + 1}/2. brand=${brand}; spu=${spu}`
         );
         await savePageScreenshot(page, runtimeDir, `platform-spu-query-unfiltered-retry-${retryNo + 1}.png`).catch(() => "");
-        await page.keyboard.press("Escape").catch(() => {});
+        await pressDoudianEscape(page);
         await page.waitForTimeout(1200);
         return queryPlatformSpu(runtimeDir, request, shopFolder, retryNo + 1, candidateState);
       }
@@ -1223,6 +1231,7 @@ export async function queryPlatformSpu(
     }
     attachSafeDialogHandler(targetPage);
     await targetPage.waitForTimeout(4000).catch(() => {});
+    await assertDoudianWorkspace(context);
     await closeExtraPages(context, [targetPage]);
     const createPageUrl = targetPage.url();
     if (!createPageUrl.includes("/ffa/g/create")) {
@@ -1241,6 +1250,9 @@ export async function queryPlatformSpu(
       createPageUrl,
       matchedRowText: matched.rowText
     };
+  } catch (error) {
+    await assertDoudianWorkspace(context);
+    throw error;
   } finally {
     await context.browser()?.close().catch(() => {});
   }

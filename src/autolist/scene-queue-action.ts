@@ -23,6 +23,23 @@ export function enqueue(root:string,key:string,input:unknown) {
   return {id,state:"pending"};
 }
 
+// Keep the review page and CLI in sync even while the worker drains the queue.
+export function pendingTeacherCases(root:string):Set<string> {
+  const dir=path.join(root,"pending");
+  const keys=new Set<string>();
+  if (!fs.existsSync(dir)) return keys;
+  for (const name of fs.readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f))) {
+    try {
+      const job:Job=JSON.parse(fs.readFileSync(path.join(dir,name),"utf8"));
+      if (job && jobId(job)+".json"===name) keys.add(job.key);
+    } catch (error) {
+      // A completed job may have moved. Malformed files are quarantined by drainOne.
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code!=="ENOENT") throw error;
+    }
+  }
+  return keys;
+}
+
 export function queueCounts(root:string){
   const count=(dir:string)=>fs.existsSync(path.join(root,dir))?
     fs.readdirSync(path.join(root,dir)).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).length:0;

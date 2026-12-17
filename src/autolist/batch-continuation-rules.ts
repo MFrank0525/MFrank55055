@@ -1,3 +1,4 @@
+import { doudianHoldIn } from "../browser/doudian-access-rules.js";
 import { isManifestEntryAcceptedForBatchCompletion } from "./publish-manifest.js";
 import { formatAutoListingBatchProgressLabel, formatAutoListingPublishProgressLabel, replaceAutoListingPublishProgressProductName, resolveAutoListingPublishGroupIdentity } from "./status-progress-rules.js";
 import { isUnsafePaidImageReplayReason } from "./image-generation-rules.js";
@@ -125,6 +126,7 @@ export function resolveSupervisorRecoveryChildMode(
 export function shouldResumeFeishuBatchAfterRetryableChildFailure(input: FeishuBatchRetryAfterFailureInput): boolean {
   const retryableFailureMessage = input.retryableFailureMessage || ""; const providerReconciliationWait = /provider_log_(?:lookup_unavailable|outcome_pending)|provider_task_login_required/i.test(retryableFailureMessage); const reconciledLedgerExternalWait = /paid_image_ledger_safe_external_wait:\s*ambiguous=0,\s*reserved=0\b/i.test(retryableFailureMessage) && isRetryableExternalServiceAvailabilityFailure(retryableFailureMessage);
   if (
+    doudianHoldIn(retryableFailureMessage) ||
     input.exitCode === 0 || input.batchComplete ||
     /main_image_collage_retry_exhausted/i.test(retryableFailureMessage) ||
     isUnsafePaidImageReplayReason(retryableFailureMessage) && !providerReconciliationWait && !reconciledLedgerExternalWait ||

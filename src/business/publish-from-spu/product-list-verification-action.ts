@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import path from "node:path";
 import type { Locator } from "playwright";
 import { getWorkspacePage, launchPersistentBrowser } from "../../browser/launch.js";
@@ -178,6 +179,7 @@ async function dismissProductListBlockingOverlays(
   const deadline = Date.now() + 10000;
   let sawBlockingMask = false;
   while (Date.now() < deadline) {
+    await assertDoudianAccess(page);
     const qualityScoreDialogs = page
       .locator("[role='dialog'], [aria-modal='true'], .ecom-g-modal-wrap, .auxo-modal-wrap")
       .filter({ visible: true })
@@ -293,18 +295,8 @@ async function clickProductListSearch(
   if ((await queryButton.count()) !== 1) {
     throw new Error("Product list title query button is not unique inside its search form.");
   }
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await dismissProductListBlockingOverlays(page);
-    try {
-      await queryButton.click({ timeout: 8000 });
-      return;
-    } catch (error) {
-      lastError = error;
-      await page.waitForTimeout(500);
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("Product list query click failed after retries.");
+  await dismissProductListBlockingOverlays(page);
+  await queryButton.click({ timeout: 8000 });
 }
 
 export function isSettledExactTitlePositiveEvidence(input: {
@@ -328,6 +320,7 @@ async function waitForProductListQuerySettlement(
   let lastEvidence = "query-not-observed";
   let stableEmptyEvidenceCount = 0;
   while (Date.now() < deadline) {
+    await assertDoudianAccess(page);
     const pageUrl = page.url();
     let queryTitle = "";
     try {
@@ -410,6 +403,7 @@ export async function verifyPublishedProductInDoudianList(input: {
         .getByPlaceholder("请输入商品名称/商品ID/商家编码，多条可用逗号隔开")
         .filter({ visible: true })
     );
+    await assertDoudianAccess(page);
     await searchInput.fill(title, { timeout: 15000 });
     await clickProductListSearch(page, searchInput);
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
@@ -425,6 +419,7 @@ export async function verifyPublishedProductInDoudianList(input: {
         normalizedTitle
       )
       .catch(() => [] as string[]);
+    await assertDoudianAccess(page);
     const found = matchedRows.length > 0;
     const screenshotFile = await savePageScreenshot(
       page,
@@ -447,6 +442,7 @@ export async function verifyPublishedProductInDoudianList(input: {
       screenshotFile
     };
   } catch (error) {
+    if (!page.isClosed()) await assertDoudianAccess(page);
     const failureScreenshot = await savePageScreenshot(
       page,
       input.runtimeDir,

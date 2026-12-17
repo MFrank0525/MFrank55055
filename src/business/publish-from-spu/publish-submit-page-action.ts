@@ -1,3 +1,5 @@
+import { assertDoudianAccess, assertDoudianWorkspace } from "../../browser/doudian-access-action.js";
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Dialog, Locator, Page, Response } from "playwright";
@@ -195,6 +197,7 @@ export async function runPublishCheckOnPage(
   let activePage = page;
   await activePage.bringToFront();
   await activePage.waitForTimeout(1200);
+  await assertDoudianAccess(activePage);
   await dismissTransientOverlays(activePage);
   const fillCheckButton = activePage.getByRole("button", { name: "\u586B\u5199\u68C0\u67E5" }).first();
   if (!(await fillCheckButton.count())) {
@@ -208,6 +211,7 @@ export async function runPublishCheckOnPage(
   const fillCheckDeadline = Date.now() + 60000;
   let fillCheckSettled = false;
   while (Date.now() < fillCheckDeadline) {
+    await assertDoudianAccess(activePage);
     const visibleDialog = activePage.locator("[role='dialog'], [aria-modal='true'], .ecom-g-modal-wrap").filter({ visible: true }).first();
     if (await visibleDialog.count()) {
       const dialogSnapshot = await visibleDialog.evaluate((dialog) => {
@@ -443,6 +447,7 @@ export async function runPublishCheckOnPage(
     throw new Error("Publish check summary could not be collected.");
   }
 
+  await assertDoudianAccess(activePage);
   const screenshotFile = await savePageScreenshot(activePage, runtimeDir, fileName);
   return {
     pageUrl: activePage.url(),
@@ -456,53 +461,28 @@ export async function runPublishCheckOnPage(
 }
 
 async function clickVisibleDialogAction(page: Page, labels: string[]): Promise<boolean> {
-  return page.evaluate((expectedLabels) => {
-    const normalize = (value: string): string => value.replace(/\s+/g, "").trim();
-    const dialogs = Array.from(document.querySelectorAll("[role='dialog'], [aria-modal='true'], .semi-modal, .ant-modal, .auxo-modal"))
-      .map((el) => el as HTMLElement)
-      .filter((el) => {
-        const rect = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      });
-    const publishDialogMarkers = ["发布", "提交审核", "创建商品"];
-    const roots = dialogs.filter((dialog) => publishDialogMarkers.some((marker) => normalize(dialog.innerText || "").includes(marker)));
-    if (!roots.length) {
-      return false;
-    }
-    const targets = roots
-      .flatMap((root) =>
-        Array.from(root.querySelectorAll("button, [role='button'], a, span, div")).map((el) => el as HTMLElement)
-      )
-      .map((el) => {
-        const rect = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        const text = normalize(el.innerText || el.textContent || "");
-        if (rect.width <= 0 || rect.height <= 0 || style.display === "none" || style.visibility === "hidden") {
-          return null;
-        }
-        const labelIndex = expectedLabels.findIndex((label) => text === normalize(label));
-        if (labelIndex < 0) {
-          return null;
-        }
-        const marker = [String(el.className || ""), el.getAttribute("type") || "", el.getAttribute("aria-label") || ""]
-          .join(" ")
-          .toLowerCase();
-        return {
-          el,
-          score:
-            (marker.includes("primary") ? 300 : 0) +
-            (el.tagName.toLowerCase() === "button" ? 200 : 0) +
-            (100 - labelIndex * 10) +
-            rect.right / 100
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => (b!.score || 0) - (a!.score || 0));
-    const target = targets[0]?.el || null;
-    target?.click();
-    return Boolean(target);
-  }, labels);
+  const dialogs = page.locator("[role='dialog'], [aria-modal='true'], .semi-modal, .ant-modal, .auxo-modal");
+  const publishDialogMarkers = ["发布", "提交审核", "创建商品"];
+  const roots = dialogs.filter({ visible: true, hasText: new RegExp(publishDialogMarkers.join("|")) });
+  if (await roots.count() !== 1) return false;
+  for (const label of labels) {
+    const action = roots.getByText(label, { exact: true }).filter({ visible: true });
+    const count = await action.count();
+    if (!count) continue;
+    if (count !== 1) return false;
+    await assertDoudianAccess(page);
+    // A slow confirmation can survive several result polls. One dispatch
+    // per dialog element, including when the click acknowledgement is lost.
+    const firstAttempt = await roots.evaluate(dialog => {
+      if (dialog.hasAttribute("data-listing-confirm-started")) return false;
+      dialog.setAttribute("data-listing-confirm-started", "true");
+      return true;
+    });
+    if (!firstAttempt) return false;
+    await action.click({ timeout: 3000 });
+    return true;
+  }
+  return false;
 }
 
 async function readPublishSubmissionSnapshot(page: Page): Promise<{
@@ -536,6 +516,7 @@ async function readPublishSubmissionState(page: Page): Promise<{ submitted: bool
 async function waitForPublishSubmission(page: Page): Promise<{ submitted: boolean; issue: string }> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     await page.waitForTimeout(1500).catch(() => {});
+    await assertDoudianAccess(page);
     const beforeDismiss = await readPublishSubmissionState(page).catch(() => null);
     if (beforeDismiss && (beforeDismiss.submitted || /系统异常|规格值不能重复|商品标题描述.*不符合平台要求|导购短标题.*(?:12个汉字|24字符)/.test(beforeDismiss.issue || ""))) {
       return beforeDismiss;
@@ -619,6 +600,7 @@ async function waitForPublishSubmissionFromContext(
         candidate.waitForLoadState("domcontentloaded", { timeout: 2500 }).catch(() => {}),
         candidate.waitForTimeout(1200).catch(() => {})
       ]);
+      await assertDoudianAccess(candidate);
       const beforeDismiss = await readPublishSubmissionSnapshot(candidate)
         .then((snapshot) => evaluatePublishSubmissionAfterAction(snapshot, publishClickAttempted))
         .catch(() => null);
@@ -675,6 +657,7 @@ async function dismissSafePreSubmitDialogs(page: Page): Promise<void> {
   ].join(", ");
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
+    await assertDoudianAccess(page);
     const dialogs = page.locator(dialogSelector);
     let visibleDialog: Locator | null = null;
     for (let index = 0; index < (await dialogs.count()); index += 1) {
@@ -730,6 +713,7 @@ async function dismissKnownCategoryModificationPromptAfterPublishClick(page: Pag
   // observe the delayed prompt before deciding it did not appear.
   for (let poll = 0; poll < 30; poll += 1) {
     if (page.isClosed()) return false;
+    await assertDoudianAccess(page);
     const dialogs = page.locator(dialogSelector);
     const matches: Locator[] = [];
     for (let index = 0; index < await dialogs.count(); index += 1) {
@@ -885,9 +869,11 @@ async function clickPublishAndDismissNativeCategoryPrompt(page: Page, button: Lo
   page.on("dialog", handler);
   page.on("response", responseHandler);
   try {
+    await assertDoudianAccess(page);
     await button.click({ timeout: 5000, noWaitAfter: true });
     await page.waitForTimeout(2500).catch(() => {});
     await pendingDialogAction;
+    await assertDoudianWorkspace(page.context());
   } finally {
     page.off("dialog", handler);
     page.off("response", responseHandler);
@@ -964,11 +950,13 @@ export async function clickPublishProductOnPage(
   let effectiveTitle = options.currentTitle;
   await activePage.bringToFront();
   await activePage.waitForTimeout(1200);
+  await assertDoudianAccess(activePage);
   await dismissTransientOverlays(activePage);
 
   let publishClicked = false;
   let publishIssue = "";
   let publishClickAttempted = false;
+  let dispatchStarted = false;
   let activeContext = activePage.context();
   for (let attempt = 0; attempt < 2 && !publishClicked; attempt += 1) {
     try {
@@ -1017,7 +1005,9 @@ export async function clickPublishProductOnPage(
           publishIssue = readinessAfterTrial.issue;
           break;
         }
+        await assertDoudianAccess(activePage);
         markPublishAttemptStarted(runtimeDir);
+        dispatchStarted = true;
         const nativeCategoryPromptDismissed =
           await clickPublishAndDismissNativeCategoryPrompt(activePage, publishButton);
         publishClickAttempted = true;
@@ -1181,6 +1171,10 @@ export async function clickPublishProductOnPage(
           (submissionState.submitted || !publishClickAttempted ? "" : "Publish product button was clicked, but no submission success signal was detected.");
       }
     } catch (error) {
+      rethrowDoudianHold(error);
+      // The durable attempt marker takes precedence over a missing click acknowledgement.
+      if (dispatchStarted && !publishClickAttempted) throw error;
+      await assertDoudianWorkspace(activeContext);
       publishIssue = `Publish product button click failed: ${error instanceof Error ? error.message : String(error)}`;
       if (publishClickAttempted) {
         await activePage.waitForTimeout(2500).catch(() => {});
@@ -1199,6 +1193,7 @@ export async function clickPublishProductOnPage(
     }
   }
 
+  await assertDoudianWorkspace(activeContext);
   const screenshotFile = await savePageScreenshot(activePage, runtimeDir, fileName);
   return {
     ...makePublishActionResult({

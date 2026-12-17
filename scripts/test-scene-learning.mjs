@@ -7,7 +7,7 @@ import { compete } from "../dist/src/autolist/scene-selection-rules.js";
 import { approvedCandidates } from "../dist/src/autolist/scene-learning.js";
 import { trialExample,recordExperience } from "../dist/src/autolist/scene-experience.js";
 import { evolveOne } from "../dist/src/autolist/scene-evolution-action.js";
-import { enqueue,queueCounts,drainOne } from "../dist/src/autolist/scene-queue-action.js";
+import { enqueue,pendingTeacherCases,queueCounts,drainOne } from "../dist/src/autolist/scene-queue-action.js";
 import { foreground,modelBusy } from "../dist/src/autolist/scene-priority-action.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -227,6 +227,7 @@ try {
   const queued=enqueue(root,caseId,incoming);
   assert.deepEqual(enqueue(root,caseId,incoming),queued);
   assert.equal(queueCounts(root).pending,1);
+  assert.deepEqual([...pendingTeacherCases(root)],[caseId]);
   await foreground(root,async()=>{
     assert.ok(modelBusy(root,0));
     assert.equal(await drainOne(root,0),"busy");
@@ -253,6 +254,7 @@ try {
   assert.equal(calls,priorCalls+1);
   assert.equal(enqueue(root,caseId,incoming).state,"done");
   assert.equal(queueCounts(root).pending,0);
+  assert.equal(pendingTeacherCases(root).size,0);
   assert.equal(await drainOne(root,0),"empty");
   truncate=true;
   const retried=await generatePosterScenesWithLocalQwen({...options,taskId:"truncated"});

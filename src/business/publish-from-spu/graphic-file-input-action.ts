@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -414,6 +415,7 @@ export async function uploadFilesToInput(
   if (!selectedFiles.length) {
     return 0;
   }
+  await assertDoudianAccess(page);
   await page.locator("input[type='file']").nth(input.index).setInputFiles(selectedFiles);
   return selectedFiles.length;
 }
@@ -598,6 +600,7 @@ export async function uploadDetailImagesByInputCapability(
       if (!input) {
         continue;
       }
+      await assertDoudianAccess(page);
       await page.locator("input[type='file']").nth(input.index).setInputFiles(files[fileIndex]);
       const observedCount = await waitForPreviewCount(
         page,
@@ -652,6 +655,7 @@ export async function uploadFilesToSectionSlots(
     if (!selectedFiles.length) {
       return 0;
     }
+    await assertDoudianAccess(page);
     await page.locator("input[type='file']").nth(fallbackInputs[0].index).setInputFiles(selectedFiles);
     await page.waitForTimeout(1200);
     await dismissTransientOverlays(page);
@@ -664,6 +668,7 @@ export async function uploadFilesToSectionSlots(
     if (!input || !file) {
       break;
     }
+    await assertDoudianAccess(page);
     await page.locator("input[type='file']").nth(input.index).setInputFiles(file);
     uploaded += 1;
     await page.waitForTimeout(1200);
@@ -704,6 +709,7 @@ export async function uploadMainImagesToSection(page: Page, files: string[]): Pr
       if (!input) {
         return { uploaded, confirmed: previousCount };
       }
+      await assertDoudianAccess(page);
       await input.setInputFiles(files[fileIndex]);
       uploaded += 1;
       const expectedCount = Math.max(previousCount, fileIndex + 1);

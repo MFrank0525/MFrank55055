@@ -1,4 +1,6 @@
+import { doudianHoldIn } from "../browser/doudian-access-rules.js";
 export function isDoudianLoginRequiredFailure(message: string): boolean {
+  if (doudianHoldIn(message)) return false;
   return /Doudian login (?:is )?required|doudian_login_required|抖店登录(?:已失效|.*需要|.*required)?/i.test(message);
 }
 

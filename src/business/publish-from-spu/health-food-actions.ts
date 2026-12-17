@@ -1,3 +1,4 @@
+import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -521,6 +522,7 @@ export async function uploadHealthFoodFileInFieldOnPage(
       const freshFieldRoot = await findHealthFoodFileFieldRootByLabel(page, label);
       const freshInput = freshFieldRoot.locator("input[type='file']").first();
       try {
+        await assertDoudianAccess(page);
         await freshInput.setInputFiles(selected, { timeout: 10000 });
         return;
       } catch (error) {
@@ -1172,6 +1174,7 @@ export async function uploadHealthFoodPackagingLabelOnPage(
   const selectedFiles = Array.isArray(files) ? files : [files];
   const fieldRoot = await findHealthFoodFieldRootByLabel(page, "包装标签图");
   const input = fieldRoot.locator("input[type='file']").first();
+  await assertDoudianAccess(page);
   await input.setInputFiles(selectedFiles, { timeout: 10000 });
 
   let acceptedCount = 0;
