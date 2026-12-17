@@ -183,10 +183,21 @@ if __name__=="__main__":
     group.add_argument("--adapter")
     parser.add_argument("--prompt")
     parser.add_argument("--compare",type=Path)
+    parser.add_argument("--batch", action="store_true")
     args=parser.parse_args()
     mx.random.seed(42)
     model,tok=load_base()
     if args.train:train(model,tok,args.train.resolve())
+    elif args.batch:
+        import sys
+        payload=json.load(sys.stdin)
+        prompts=payload["prompts"]
+        if not isinstance(prompts,list) or not 1<=len(prompts)<=30 or not all(isinstance(p,str) and len(p)<=2500 for p in prompts):
+            raise ValueError("Invalid batch")
+        before=[infer(model,tok,p) for p in prompts] if payload["exam"] else []
+        reload_adapter(model,tok,args.adapter,None)
+        predictions=[infer(model,tok,p) for p in prompts]
+        print(json.dumps(dict(adapter=args.adapter,before=before,after=predictions),ensure_ascii=False))
     elif args.compare:
         payload=json.loads(args.compare.read_text())
         prompts=payload["prompts"]

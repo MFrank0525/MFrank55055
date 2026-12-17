@@ -1,3 +1,4 @@
+import {testRollout} from "./test-scene-rollout.mjs";
 import {compareCandidates} from "./scene-auto-train.mjs";
 import { imageDataset } from "../dist/src/autolist/scene-image-training.js";
 import { LOCAL_QWEN_VISION_MODEL as vision, MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION as gateVersion } from "../dist/src/autolist/main-image-scene-adherence-rules.js";
@@ -114,6 +115,7 @@ try {
   report.items[4].interactionMatch=true;
   recordSceneImages(labImages,caseId,src,actual,report);
   assert.equal(count(),5);
+  await testRollout(path.join(root,"rollout"),c,src,actual,report);
   reviewCase(labImages,{caseId,id:c.selected[0],verdict:"reject",reason:"不贴合"});
   assert.equal(count(),4);
   const duplicate=path.join(root,"duplicate");

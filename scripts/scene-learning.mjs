@@ -25,7 +25,7 @@ function writeReview() {
   const list = cases.map(caseId=>{
     const c = loadCase(library,caseId);
     const origin=id=>c.lesson?.origins[id]?.source||c.challengers?.[id]?.source||(c.trial?.ids.includes(id)?"trial":"original");
-    const sources={teacher:"DeepSeek",practice:"千问练习",original:"千问原作",trial:"千问经验试用"};
+    const sources={adapter:"千问专项权重",teacher:"DeepSeek",practice:"千问练习",original:"千问原作",trial:"千问经验试用"};
     const winners=c.selected.map(id=>sources[origin(id)]);
     return {caseId, product:c.product, lesson:!!c.lesson, winners,
       request:parents.includes(caseId)&&!taught.has(caseId)?teacherRequest(library,caseId).prompt:null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
@@ -81,14 +81,23 @@ document.getElementById('save').onclick=()=>{
   console.log(dest);
 }
 
-if (cmd==="status") {
+import {overview,importCompass,compareCovers,outcomes} from "../dist/src/autolist/scene-compass.js";
+import {readRelease} from "../dist/src/autolist/scene-release.js";
+
+import {dashboard} from "./scene-dashboard.mjs";
+if(cmd==="compass"){
+  const s=importCompass(library,file,JSON.parse(fs.readFileSync(process.argv[4],"utf8")));
+  print({...s,report:dashboard(library,s.key)});
+}
+else if(cmd==="compare-covers")print(compareCovers(library,JSON.parse(fs.readFileSync(file,"utf8"))));
+else if (cmd==="status") {
   const {rows,pairs,examples}=trainingData(library,version);
   const second=path.join(library,"second-review"),exp=path.join(library,"experience");
   const reviewedTwice=cases.filter(id=>fs.existsSync(path.join(second,id+".json"))).length;
   const experience=fs.existsSync(exp)?fs.readdirSync(exp).filter(f=>f.endsWith(".json")).flatMap(f=>JSON.parse(fs.readFileSync(path.join(exp,f))).rows):[];
   const state=path.join(library,"image-training","state.json");
   const imageTraining=fs.existsSync(state)?JSON.parse(fs.readFileSync(state,"utf8")):{status:"collecting",train:0,holdout:0};
-  print({library,version,imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(id=>!taught.has(id)).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+  print({library,version,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(id=>!taught.has(id)).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
 } else if(cmd==="queue") {
   print(parents.filter(id=>!taught.has(id)).map(id=>({id,product:loadCase(library,id).product})));
 } else if(cmd==="request") console.log(teacherRequest(library,file).prompt);
@@ -109,4 +118,4 @@ else if(cmd==="feedback"||cmd==="metrics"){
 } else if(cmd==="export") print(exportDataset(library,version));
 else if(cmd==="export-lessons") print(exportLessons(library,version));
 else if(cmd==="train") print(trainRanker(library,version));
-else throw Error("Use status|queue|request ID|learn FILE|review|feedback FILE|metrics FILE|export|export-lessons|train");
+else throw Error("Use compass XLSX RECEIPT|compare-covers FILE|status|queue|request ID|learn FILE|review|feedback FILE|metrics FILE|export|export-lessons|train");

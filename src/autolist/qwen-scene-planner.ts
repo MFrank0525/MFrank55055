@@ -1,3 +1,4 @@
+import {adapterCandidates} from "./scene-release.js";
 import { trialExample, type Trial } from "./scene-experience.js";
 import { foreground } from "./scene-priority-action.js";
 import { eligible, compete, ratePool, reviewPrompt, reviewSchema, type RatedScene } from "./scene-selection-rules.js";
@@ -240,6 +241,14 @@ function normalizeInteractionField(value: unknown, label: string, locationConcep
 function resolveSceneTask(anchors: string[]): string {
   const primary = anchors[0];
   return primary.startsWith("围绕") ? primary : `日常生活中需要${primary}`;
+}
+
+export function planningTarget(record:FeishuProductRecord){
+  const copy=formatSelectedMainImageCopyForPrompt(record.sellingPointText);
+  const anchors=derivePrimaryNeedAnchors(copy);
+  if(!anchors.length)throw Error("Missing approved task");
+  return {record:record.recordId,product:record.userCognitionName?.trim()||record.genericName?.trim()||"",
+    task:resolveSceneTask(anchors),revision:digestMainImagePromptSource(record.sellingPointText),version:LOCAL_QWEN_SCENE_PLANNER_VERSION};
 }
 
 export function buildLocalQwenScenePlannerPrompt(input: {
@@ -541,8 +550,9 @@ async function planScenes(options: {
       }
       if (round < 2) continue;
       if(round===2){
-        for(const {scene,ref} of approvedCandidates(root,{record:options.record,task,product:productName,
-          version:LOCAL_QWEN_SCENE_PLANNER_VERSION,revision:sellingPointDigest})){
+        const identity={record:options.record,task,product:productName,version:LOCAL_QWEN_SCENE_PLANNER_VERSION,revision:sellingPointDigest};
+        const alternatives=[...approvedCandidates(root,identity),...adapterCandidates(root,identity)];
+        for(const {scene,ref} of alternatives){
           try{
             const [s]=validateRecords({scenes:[scene]},{disallowedExactUserNeeds},1);
             assertSceneDemandCue(task,s.consumerMoment,s.environment,s.interaction);

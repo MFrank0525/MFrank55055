@@ -42,6 +42,14 @@ export function recordSceneImages(root: string, caseId: string,
   return key;
 }
 
+export function readImageSet(root:string,set:string){
+  if(!/^[a-f0-9]{64}$/.test(set))throw Error("Bad set");
+  const {caseId,records,checksum}=JSON.parse(fs.readFileSync(path.join(root,"images",set+".json"),"utf8"));
+  if(!Array.isArray(records)||records.length!==20||checksum!==digest(JSON.stringify({caseId,records}))||
+     set!==digest(JSON.stringify([caseId,records.map(({audit,id,...slot})=>slot)])))throw Error("Image evidence checksum");
+  return {caseId,records};
+}
+
 export interface Performance {
   set: string; slot: number; shop: string; imageDigest: string; listing: string;
   day: string; channel: string; priceFen: number; impressions: number;
@@ -51,7 +59,7 @@ export function recordPerformance(root: string, p: Performance) {
   if (!/^[0-9a-f]{64}$/.test(p.set) || !Number.isSafeInteger(p.slot) ||
       !/^\d{4}-\d\d-\d\d$/.test(p.day) || new Date(p.day).toISOString().slice(0,10)!==p.day ||
       !p.channel?.trim() || !p.listing?.trim()) throw new Error("Invalid performance identity");
-  const {caseId, records} = JSON.parse(fs.readFileSync(path.join(root,"images",p.set+".json"),"utf8"));
+  const {caseId, records} = readImageSet(root,p.set);
   const c = loadCase(root,caseId);
   const item = records[p.slot-1];
   if (!item || item.slot !== p.slot || item.shop !== p.shop || item.imageDigest !== p.imageDigest ||

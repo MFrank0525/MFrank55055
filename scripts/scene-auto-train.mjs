@@ -9,7 +9,7 @@ import {validateRecords,LOCAL_QWEN_SCENE_PLANNER_VERSION as version} from "../di
 
 const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
 const stamp=file=>fs.existsSync(file)?fs.statSync(file,{bigint:true}).mtimeNs.toString():"none";
-const inputStamp=root=>[version,stamp(path.join(root,"images")),stamp(path.join(root,"feedback"))].join(":");
+export const inputStamp=root=>[version,stamp(path.join(root,"comparisons")),stamp(path.join(root,"images")),stamp(path.join(root,"feedback"))].join(":");
 
 export function compareCandidates(report,targets){
   function passes(lines){
@@ -38,7 +38,7 @@ export async function autoTrain(root){
   if(modelBusy(root,120000))return;
   const data=imageDataset(root,version);
   const state={stamp,key:data.key,train:data.train,holdout:data.holdout,lastCount:prev.lastCount||0,
-    lastAdapter:prev.lastAdapter,previousKey:prev.previousKey};
+    lastAdapter:prev.lastAdapter,previousKey:prev.previousKey,eligibleAdapter:prev.eligibleAdapter};
   const save=(status,extra={})=>atomicWriteJson(stateFile,{...state,status,...extra});
   if(!data.ready || data.key===prev.previousKey || data.train<state.lastCount+10)return save("collecting");
   if(fs.existsSync(path.join(root,"pause-training"))||modelBusy(root,120000))return save("waiting");
@@ -72,7 +72,7 @@ export async function autoTrain(root){
     if(tests.some(([q],i)=>q.content!==report.probe[i]))throw Error("Probe mismatch");
     const comparison=compareCandidates(report,tests.map(([,answer])=>JSON.parse(answer.content)));
     save(comparison.status,
-      {comparison,lastAdapter:key,lastCount:data.train,previousKey:data.key,before:report.before,after:report.after});
+      {comparison,eligibleAdapter:comparison.status==="candidate"?key:undefined,lastAdapter:key,lastCount:data.train,previousKey:data.key,before:report.before,after:report.after});
   }catch(error){save("error",{error:String(error).slice(0,300)});}
   finally{fs.closeSync(log);}
 }

@@ -24,6 +24,8 @@ if(queued || outdated() || unseen || images){
     }else if(images){
       const {autoTrain}=await import("./scene-auto-train.mjs");
       await autoTrain(root);
+      const {rollout}=await import("./scene-rollout.mjs");
+      await rollout(root);
     }
     if(outdated()&&!modelBusy(root))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});
   }
