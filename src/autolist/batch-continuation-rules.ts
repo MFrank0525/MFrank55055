@@ -534,8 +534,8 @@ export function resolveAutoListingControllerStartAfterFeishuRefresh(
   return "rerun_current_batch";
 }
 
-export function resolveAutoListingControllerDryRunStartDecision(): "rerun_current_batch" {
-  return "rerun_current_batch";
+export function resolveAutoListingControllerDryRunStartDecision(intent: AutoListingControllerLaunchIntent = "start_new_batch") {
+  return intent === "continue_current_batch" ? "select_recovery" : "rerun_current_batch";
 }
 
 export type FullFlowContinuationReason = "initial_full" | "same_batch_pending" | "new_batch_after_refresh";

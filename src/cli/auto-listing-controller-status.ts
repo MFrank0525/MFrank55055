@@ -1,3 +1,4 @@
+import { refreshFailureSummary, resolveArchivedControllerStatus, selectRefreshFailureStatus, type RefreshFailure } from "../autolist/listing-start-recovery.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -141,6 +142,12 @@ export function loadFeishuEnv(configFile: string): NodeJS.ProcessEnv {
   };
 }
 
+const refreshFailureFile = path.join(controlDir, "auto-listing-start-failure.json");
+
+export function currentStartStatus(status: Record<string, unknown>): Record<string, unknown> {
+  return selectRefreshFailureStatus(status, readJsonFile<RefreshFailure>(refreshFailureFile));
+}
+
 export function runFeishuAssetsRefreshForStart(): number | null {
   const result = spawnSync("npm", [
     "run",
@@ -156,15 +163,12 @@ export function runFeishuAssetsRefreshForStart(): number | null {
     env: loadFeishuEnv(feishuConfigFile),
     encoding: "utf8"
   });
-  if (result.error) {
-    throw result.error;
+  if (result.error || result.status !== 0) {
+    const summary = refreshFailureSummary([result.stderr, result.stdout].filter(Boolean).join("\n"));
+    atomicWriteJson(refreshFailureFile, { at: new Date().toISOString(), summary });
+    throw new Error(summary);
   }
-  if (result.status !== 0) {
-    const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
-    const messagePrefix = "Feishu assets refresh failed before project controller start";
-    const cacheValidationFailure = formatFeishuCacheValidationFailureForOperator(path.resolve(rootDir, "data/feishu/products.json"));
-    throw new Error(`${messagePrefix}: ${cacheValidationFailure || compactStatusValue(output) || result.status || "unknown"}`);
-  }
+  fs.rmSync(refreshFailureFile, { force: true });
   return result.status;
 }
 
@@ -687,7 +691,8 @@ export function existingStatus(
         publishProgress
       })
     : undefined;
-  const imageProgress = summarizeImageGenerationProgress(runtimeDir, currentTask?.taskId ? String(currentTask.taskId) : undefined);
+  const inPreflight = ["preflight", "run_started"].includes(String((state?.latestProgress as Record<string, unknown>)?.step));
+  const imageProgress = inPreflight ? undefined : summarizeImageGenerationProgress(runtimeDir, currentTask?.taskId ? String(currentTask.taskId) : undefined);
   const paidImageProgress = summarizeCurrentPaidImageProgress({
     job: fullJob,
     batchFingerprint:
@@ -762,17 +767,20 @@ export function existingStatus(
     batchComplete,
     activeResumeReusableArtifactCount
   });
+  const childFailureMessage = !running ? latestAutoListingChildFailureFromLog(job.logFile) : undefined;
+  const archivedStatus = !running && !result && !state && !publishProgress && !childFailureMessage
+    ? resolveArchivedControllerStatus(job, feishuProgress)
+    : undefined;
   const completed =
     !running &&
     batchComplete &&
-    ((result?.ok === true && String(result.status || "") !== "failed") ||
+    (archivedStatus === "completed" || (result?.ok === true && String(result.status || "") !== "failed") ||
       (state?.status === "completed") ||
       (publishProgress && publishProgress.total === publishProgress.safelyPublished && publishProgress.failed === 0));
-  const childFailureMessage = !running ? latestAutoListingChildFailureFromLog(job.logFile) : undefined;
   const failed =
     !running &&
     !completed &&
-    ((result && result.ok === false) ||
+    (archivedStatus === "failed" || (result && result.ok === false) ||
       (state?.status === "failed") ||
       (publishProgress && Number(publishProgress.failed || 0) > 0) ||
       Boolean(childFailureMessage));
@@ -947,8 +955,10 @@ export function existingStatus(
         ? formatPauseSignalSummary(pauseSignal)
         : resolvedStatus === "external_service_wait" || resolvedStatus === "doudian_login_wait"
         ? acceptedTaskQueueSummary || formatAutoListingControllerWaitSummary({ status: resolvedStatus, retryAt: activeWaitState?.retryAt, nowMs: Date.now(), reason: externalWaitReason })
+        : resolvedStatus === "completed" && archivedStatus === "completed"
+        ? "当前锁定飞书批次已完成。"
         : resolvedStatus === "failed"
-        ? failureSummary || stateSummary
+        ? failureSummary || stateSummary || "上架任务失败，请查看该批次的失败记录。"
         : shouldUsePublishRealtime
           ? publishProgress?.progressText || stateSummary
           : acceptedTaskQueueSummary || stateSummary) ||

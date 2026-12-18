@@ -1,3 +1,4 @@
+import { findOriginalPaidImageRun } from "./auto-listing-paid-resume.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -78,7 +79,7 @@ import {
 import type { RunnerJob, DirectAutoListingProcess, ExternalServiceWait, PauseSignalFile, AutoListingJobFile, AutoListingTaskFile, AutoListingResultFile, AutoListingStateFile, PublishManifestFile, PublishPlanFile, DeferredMainImageRoundFile, LocalFeishuConfig } from "./auto-listing-controller-contract.js";
 import { rootDir, controlDir, jobFile, childControlFile, externalServiceWaitFile, pauseFile, resumeJobFile, fullRealJobFile, deferredMainImageRoot, feishuConfigFile } from "./auto-listing-controller-contract.js";
 import { readJsonFile, readPauseSignalFile, writePauseSignalFile, formatPauseSignalSummary, maybeUpgradeLegacyPauseSignalForBatchMismatch, readProcessCommand, extractDirectAutoListingJobFile, findActiveDirectAutoListingProcess, isPidRunning, isRunnerJobRunning, isProcessGroupRunning, cleanupRecordedAutoListingControllerChild, timestampForFile, tailFile, compactStatusLine, latestAutoListingChildFailureFromLog, compactStatusValue, formatFeishuCacheValidationFailureForOperator, publishModuleLabel, summarizePublishLogProgress, compactErrorObject, compactProductFolders, compactTaskForStatus, findActiveRuntimeDirFromLog, fileMtimeMs, findLatestResultFile, listResultFilesNewestFirst, summarizeResult, summarizeState, summarizeImageGenerationProgress, summarizeLatestPublishArtifact, summarizePublishProgress, findLatestRuntimeDirWithPublishManifest, isActiveManualRecoveryPublishProgress, isActivePublishProgress, summarizeFeishuProgress } from "./auto-listing-controller-runtime.js";
-import { safeLoadFeishuProductRecords, attachmentLocalFile, summarizeFeishuCurrentProduct, loadFeishuEnv, runFeishuAssetsRefreshForStart, clearCurrentBatchProcessedImages, clearCurrentBatchPaidImageLedger, cleanupNonCurrentBatchResidue, summarizeCurrentPaidImageProgress, summarizeCurrentFeishuBatchForResume, shouldResumeSourceImageForCurrentFeishuBatch, summarizeActiveDirectAutoListingStatus, existingStatus } from "./auto-listing-controller-status.js";
+import { currentStartStatus, safeLoadFeishuProductRecords, attachmentLocalFile, summarizeFeishuCurrentProduct, loadFeishuEnv, runFeishuAssetsRefreshForStart, clearCurrentBatchProcessedImages, clearCurrentBatchPaidImageLedger, cleanupNonCurrentBatchResidue, summarizeCurrentPaidImageProgress, summarizeCurrentFeishuBatchForResume, shouldResumeSourceImageForCurrentFeishuBatch, summarizeActiveDirectAutoListingStatus, existingStatus } from "./auto-listing-controller-status.js";
 
 function formatStatusText(status: Record<string, unknown>): string {
   const state = status.state as Record<string, unknown> | undefined;
@@ -607,7 +608,7 @@ function writeCanonicalResumeJob(options: {
   task: ResumeEvidenceTask;
   batchFingerprint?: string;
   businessRuleFingerprint?: string;
-}): AutoListingJobFile {
+}, persist: boolean): AutoListingJobFile {
   const taskId = options.task.taskId;
   const sourceImagePath = options.task.sourceImagePath;
   if (!taskId || !sourceImagePath) {
@@ -699,11 +700,12 @@ function writeCanonicalResumeJob(options: {
       clearTestOutputsBeforeRun: false
     }
   };
-  atomicWriteJson(resumeJobFile, resumeJob);
+  if (persist) atomicWriteJson(resumeJobFile, resumeJob);
   return resumeJob;
 }
 
-function ensureResumeJobFromLatestFailure(): AutoListingJobFile | undefined {
+function ensureResumeJobFromLatestFailure(persist = true): AutoListingJobFile | undefined {
+  const buildResumeJob = (options: Parameters<typeof writeCanonicalResumeJob>[0]) => writeCanonicalResumeJob(options, persist);
   let sourceJob = readJsonFile<AutoListingJobFile>(fullRealJobFile);
   if (!sourceJob?.input) {
     const unsafeLatest = findLatestUnsafePublishManifestForResume();
@@ -717,7 +719,7 @@ function ensureResumeJobFromLatestFailure(): AutoListingJobFile | undefined {
   if (unsafeLatest?.result.businessRuleFingerprint === buildAutoListingBusinessRuleFingerprint()) {
     const task = unsafeLatest.task;
     if (task?.sourceImagePath) {
-      return writeCanonicalResumeJob({
+      return buildResumeJob({
         sourceJob,
         runtimeDir: unsafeLatest.runtimeDir,
         resultFile: unsafeLatest.resultFile,
@@ -737,7 +739,7 @@ function ensureResumeJobFromLatestFailure(): AutoListingJobFile | undefined {
     shouldResumeSourceImageForCurrentFeishuBatch
   });
   if (incompleteLatest?.result.businessRuleFingerprint === buildAutoListingBusinessRuleFingerprint() && incompleteLatest.task.sourceImagePath) {
-    return writeCanonicalResumeJob({
+    return buildResumeJob({
       sourceJob,
       runtimeDir: incompleteLatest.runtimeDir,
       resultFile: incompleteLatest.resultFile,
@@ -748,9 +750,17 @@ function ensureResumeJobFromLatestFailure(): AutoListingJobFile | undefined {
     });
   }
 
+  const paidRun = findOriginalPaidImageRun(sourceJob, summarizeFeishuProgress());
+  if (paidRun) {
+    if (taskHasExternalMainImageRawReuse(paidRun.runtimeDir, paidRun.task.taskId)) {
+      throw new Error("Cannot resume external raw images in a paid run.");
+    }
+    return buildResumeJob(paidRun);
+  }
+
   const interrupted = findLatestInterruptedStateForResume();
   if (interrupted?.task.sourceImagePath) {
-    return writeCanonicalResumeJob({
+    return buildResumeJob({
       sourceJob,
       runtimeDir: interrupted.runtimeDir,
       resultFile: path.join(interrupted.runtimeDir, "result.json"),
@@ -772,7 +782,7 @@ function ensureResumeJobFromLatestFailure(): AutoListingJobFile | undefined {
   }
 
   const failedRuntimeDir = latest.result.runtimeDir || path.dirname(latest.resultFile);
-  return writeCanonicalResumeJob({
+  return buildResumeJob({
     sourceJob,
     runtimeDir: failedRuntimeDir,
     resultFile: latest.resultFile,
@@ -845,7 +855,8 @@ async function assertRealFlowNetworkPreflight(imageGenerationConfigFile: string 
 
 function selectCommand(
   forceFullFlow = false,
-  intent: AutoListingControllerLaunchIntent = "start_new_batch"
+  intent: AutoListingControllerLaunchIntent = "start_new_batch",
+  dryRun = false
 ): {
   command: string;
   args: string[];
@@ -854,7 +865,7 @@ function selectCommand(
   imageGenerationConfigFile?: string;
   job: AutoListingJobFile;
 } {
-  const resumeJob = forceFullFlow ? undefined : ensureResumeJobFromLatestFailure();
+  const resumeJob = forceFullFlow ? undefined : ensureResumeJobFromLatestFailure(!dryRun);
   if (resumeJob) {
     return {
       command: "node",
@@ -994,6 +1005,8 @@ async function start(
       })
     : "select_recovery";
   if (continueDecision === "report_complete") {
+    const status = currentStartStatus({ status: "completed", startedAt: current?.startedAt });
+    if (status.statusSource === "feishu-preflight") throw new Error(String(status.summary));
     const result = {
       ok: true,
       status: "batch_complete",
@@ -1005,7 +1018,7 @@ async function start(
   }
   const nonCurrentBatchCleanup = !dryRun ? cleanupNonCurrentBatchResidue(selectedBatchFingerprint) : [];
   const dryRunDecision = dryRun
-    ? resolveAutoListingControllerDryRunStartDecision()
+    ? resolveAutoListingControllerDryRunStartDecision(intent)
     : undefined;
   let forceFullFlow = !launchPolicy.allowHistoricalResume || launchPolicy.forceFullFlow || dryRunDecision === "rerun_current_batch";
   if (!dryRun && launchPolicy.refreshBeforeSelection) {
@@ -1038,7 +1051,7 @@ async function start(
       forceFullFlow = true;
     }
   }
-  const selected = selectCommand(forceFullFlow, intent);
+  const selected = selectCommand(forceFullFlow, intent, dryRun);
   const logFile = path.join(controlDir, `auto-listing-controller-${timestampForFile()}.log`);
   if (dryRun) {
     const result = {
@@ -1117,7 +1130,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "status") {
-    const status = existingStatus(findLatestInterruptedStateForResume);
+    const status = currentStartStatus(existingStatus(findLatestInterruptedStateForResume));
     console.log(text ? formatStatusText(status) : JSON.stringify(resolveAutoListingControllerHermesStatusPayload(status), null, 2));
     return;
   }

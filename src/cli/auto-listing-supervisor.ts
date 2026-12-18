@@ -893,7 +893,9 @@ async function main(): Promise<void> {
         externalServiceWaitAttempts: Math.max(0, externalServiceWaitAttempts - 1)
       });
       const recoveryMode: InitialMode =
-        publishAttemptState === "not_attempted" && /no progress|watchdog/i.test(failureMessage)
+        (childMode === "resume" && /preflight|Execution context was destroyed|Doudian publish session probe timed out/i.test(
+          [failureProgress.activeStep, failureMessage].join(" ")
+        )) || (publishAttemptState === "not_attempted" && /no progress|watchdog/i.test(failureMessage))
           ? "resume"
           : resolveSupervisorRecoveryChildMode(failureMessage, publishAttemptState);
       if (recoveryMode === "resume" && !prepareResumeJob()) {

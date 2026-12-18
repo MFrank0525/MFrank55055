@@ -1223,7 +1223,7 @@ assert.doesNotMatch(
 );
 assert.match(
   hermesRunnerSource,
-  /launchPolicy\.refreshBeforeSelection[\s\S]*runFeishuAssetsRefreshForStart\(\)[\s\S]*const selected = selectCommand\(forceFullFlow, intent\)/,
+  /launchPolicy\.refreshBeforeSelection[\s\S]*runFeishuAssetsRefreshForStart\(\)[\s\S]*const selected = selectCommand\(forceFullFlow, intent, dryRun\)/,
   "AutoListingController new-batch start must refresh Feishu before selecting any execution command"
 );
 assert.match(

@@ -57,3 +57,9 @@ assert.equal(lockedRefresh.mainImageSellingPointCandidateText, normalized.mainIm
 assert.deepEqual(validateFeishuProductRecord(normalized), []);
 assert.equal(normalized.detailExpansionImages[0].fileToken, "detail-token");
 assert.throws(() => normalizeFeishuProductRecord({ recordId: "rec-too-few", fields: { ...fields, 主图卖点: "卖点一\n卖点二\n卖点三\n卖点四" } }, config), /至少需要5个不同候选内容/);
+
+assert.deepEqual(parseMainImageCandidateText("1、0.9%浓度，60g/支\n2、便携管装；清透凝胶｜日常可用\n官方正品"),
+  ["0.9%浓度", "60g/支", "便携管装", "清透凝胶", "日常可用", "官方正品"]);
+assert.throws(() => normalizeFeishuProductRecord({ recordId: "rec-insufficient", fields: {
+  ...fields, 主图卖点: "官方正品，甲，乙，丙，丁，丁"
+} }, config), /医用唇部保湿凝胶.*rec-insufficient.*主图卖点.*只有4个/);

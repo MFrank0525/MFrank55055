@@ -1,3 +1,4 @@
+import { assertOriginalFailedPrompts, planFailedImageProbe } from "./listing-paid-recovery-rules.js";
 import { parseSelectedMainImageCopy } from "./selling-point-rules.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -618,7 +619,11 @@ export async function generateMainImageAssets(options: {
   if (new Set(allPrompts).size !== totalExpectedImageCount) {
     throw new Error("Main image plan contains duplicate or missing slot prompts.");
   }
-  const processPromptRound = async (promptIndex: number) => {
+  const readPaidSlots = () => Array.from({length: totalExpectedImageCount}, (_, i) =>
+    readPaidImageSlotRecord({productDir: videosBase64ProductLedgerDir, slot: i + 1})
+  ).filter((slot): slot is NonNullable<typeof slot> => !!slot);
+  if (fs.existsSync(videosBase64ProductLedgerDir)) assertOriginalFailedPrompts(readPaidSlots(), allPrompts);
+  const processPromptRound = async (promptIndex: number, onlyIndex?: number) => {
     const roundStagedFiles: typeof stagedFiles = [];
     const roundStartImageIndex = promptIndex * options.mainImageExpectedCount + 1;
     const { promptWordFile, promptVariants } = rounds[promptIndex];
@@ -665,7 +670,8 @@ export async function generateMainImageAssets(options: {
     }
 
     const recoveredLocalIndexes = recoveredFiles.map((recovered) => recovered.imageIndex - roundStartImageIndex + 1);
-    const missingLocalIndexes = resolveMissingFixedImageIndexes(recoveredLocalIndexes, options.mainImageExpectedCount);
+    const missingLocalIndexes = resolveMissingFixedImageIndexes(recoveredLocalIndexes, options.mainImageExpectedCount)
+      .filter(index => onlyIndex === undefined || onlyIndex === index);
     const remainingImageCount =
       options.mainImageCountStrategy === "accept_all" && recoveredFiles.length > 0
         ? 0
@@ -840,9 +846,31 @@ export async function generateMainImageAssets(options: {
       );
     }
   }
+  const probePlan = () => {
+    if (!fs.existsSync(productDir)) return undefined;
+    const slots = readPaidSlots();
+    return slots.length === totalExpectedImageCount ? planFailedImageProbe(slots, Date.now()) : undefined;
+  };
+  const enforceCooldown = (probe: ReturnType<typeof probePlan>) => {
+    if (probe && probe.deferMs > 0) {
+      throw normalizeImageGenerationError(
+        `main_images_generated: paid image provider service circuit open for slot ${probe.slot}; retry after ${Math.max(1000, probe.deferMs)}ms.`
+      );
+    }
+  };
   let roundFailure: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
+      const probe = probePlan();
+      enforceCooldown(probe);
+      if (probe) {
+        const offset = probe.slot - 1;
+        options.onProgress?.(`Repeated terminal provider failures; verifying fixed slot ${probe.slot} before any other retries.`);
+        await processPromptRound(Math.floor(offset / options.mainImageExpectedCount), offset % options.mainImageExpectedCount + 1);
+        if (readPaidImageSlotRecord({productDir, slot: probe.slot})?.state !== "completed") {
+          throw new Error("Single-slot retry did not produce a verified paid result.");
+        }
+      }
       const concurrentRounds = await settleConcurrentWork(
         promptIndexes.map((promptIndex) => processPromptRound(promptIndex)),
         "videos-base64 prompt rounds"
@@ -907,6 +935,7 @@ export async function generateMainImageAssets(options: {
         );
       }
     }
+    enforceCooldown(probePlan());
     throw roundFailure;
   }
   stagedFiles.sort((left, right) => left.imageIndex - right.imageIndex);

@@ -30,7 +30,10 @@ export function readLatestTaskProgressEvent(eventsFile: string, taskId?: string)
     if (event.level !== "info" || !event.timestamp || !event.step || !event.message) {
       continue;
     }
-    if (taskId && event.taskId !== taskId) {
+    // A resumed run appends to the same file. Its session check precedes the
+    // first task-scoped event and must supersede the previous attempt.
+    const runBoundary = !event.taskId && (event.step === "run_started" || event.step === "preflight");
+    if (taskId && event.taskId !== taskId && !runBoundary) {
       continue;
     }
     return {

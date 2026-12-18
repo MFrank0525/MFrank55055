@@ -1029,3 +1029,26 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | Keep all scene planning local and browser-free | The only scene-planner network target is local Ollama; planner source and step documentation are guarded against Playwright, browser automation and external HTTP(S) scene sources | `test-local-qwen-scene-planner-rule.mjs`; obsolete-path search; `doctor:auto-listing` exact-model probe | verified |
 | Reject semantically repeated or internally contradictory scene plans | Planner v6 requires one controlled `locationConcept` per record, exact agreement between that concept and the Chinese environment, and five unique concepts; exact product titles cannot stand in for a user job | Real v6 sunscreen plan produced `beach`, `mountain`, `city-street`, `vehicle`, `park-camping`; synonym, multi-location, mismatch and duplicate regressions fail closed | verified |
 | Audit generated posters and filter learning evidence | Compare the reference, text, dominant product, scene and six-dimensional score before delivery. Model warnings exclude affected rounds from positive learning | scripts/test-scene-learning.mjs and scripts/test-scene-rollout.mjs |
+
+## 2026-12-18 上架启动失败与历史状态误报
+
+20:30 的启动请求已经到达项目。刷新时仅识别到四个有效主图卖点，校验抛错发生在新任务写入之前。项目只保留了旧批次的完成记录，旧日志清理后状态查询显示退出原因未知。随后只读复查飞书时，该条新记录已有五个有效卖点。没有保存失败时的原始单元格，无法断定当时的分隔格式或具体编辑过程。
+
+| 需求 | 实现 | 验证 | 状态 |
+| --- | --- | --- | --- |
+| 五条不同卖点均须来自飞书，修复混排分隔符漏读 | selling-point-rules.ts、product-records.ts | test-feishu-source-fields-rule.mjs | verified |
+| 保留可续跑缓存并准确提示新批次启动失败 | feishu-bitable.ts、auto-listing-controller-status.ts | 启动失败隔离测试 | verified |
+| 日志清理后仍能正确显示同批次终态 | auto-listing-controller-status.ts | 原批次状态和终态回归 | verified |
+| 恢复 20:30 的启动请求，核对商品和发布目标 | 项目控制器 | 20 张主图均已核验，首店已返回发布确认 | verified |
+
+### 同一批次登录预检失败后找回原主图
+
+21:53 已提交的主图任务中 19 个明确失败，1 个成功。登录预检覆盖了原运行的任务快照，随后全流程重新规划场景，与付费记录的提示词不一致。原运行的 20 个提示词摘要均与账本一致。最后一轮有 18 次通用失败，另一次提示没有按预期生成图片。无法由此确定服务商内部原因或费用。
+
+| 需求 | 实现 | 验证 | 状态 |
+| --- | --- | --- | --- |
+| 优先恢复账本对应的原运行并在写盘前验证 | 控制器、付费主图恢复规则、生成动作 | 原提示词匹配与篡改测试、真实断点 | verified |
+| 大面积同类终态失败后退避，先尝试一个明确失败的位置 | 付费主图恢复规则、生成动作 | 冷却、失败隔离、成功后继续及不明受理保护测试 | verified |
+| 续跑预演与实际选择一致，预检显示本轮事件 | 续跑入口和进度事件读取 | 预演前后任务文件修改时间不变，预检事件隔离测试 | verified |
+
+本次恢复保留了第 4 张。第 1 张成功后，其余 18 张各补交一次。检查了 20 个店铺与水印的对应关系、主图文件摘要、方形尺寸、标题表及发布清单。八项审计与独立复查均通过。该验证记录仅反映恢复时的检查结果，最终发布以各店回执为准。

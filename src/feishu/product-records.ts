@@ -251,14 +251,21 @@ export function normalizeFeishuProductRecord(
   const mainImageHeadlineCandidateText = options.lockedMainImageCopyRecord?.mainImageHeadlineCandidateText || extractText(field("mainImageHeadlineCandidateText"));
   const mainImageSubtitleCandidateText = options.lockedMainImageCopyRecord?.mainImageSubtitleCandidateText || extractText(field("mainImageSubtitleCandidateText"));
   const mainImageSellingPointCandidateText = options.lockedMainImageCopyRecord?.mainImageSellingPointCandidateText || extractText(field("mainImageSellingPointCandidateText"));
-  const sellingPointText = options.lockedMainImageCopyRecord?.sellingPointText || selectRotatingMainImageCopy({
-    recordId: record.recordId,
-    headlineCandidateText: mainImageHeadlineCandidateText,
-    subtitleCandidateText: mainImageSubtitleCandidateText,
-    sellingPointCandidateText: mainImageSellingPointCandidateText,
-    history: options.selectionHistory,
-    additionalPreviouslyUsedSellingPointTexts: options.additionalPreviouslyUsedSellingPointTexts
-  }).sellingPointText;
+  let sellingPointText: string;
+  try {
+    sellingPointText = options.lockedMainImageCopyRecord?.sellingPointText || selectRotatingMainImageCopy({
+      recordId: record.recordId,
+      headlineCandidateText: mainImageHeadlineCandidateText,
+      subtitleCandidateText: mainImageSubtitleCandidateText,
+      sellingPointCandidateText: mainImageSellingPointCandidateText,
+      history: options.selectionHistory,
+      additionalPreviouslyUsedSellingPointTexts: options.additionalPreviouslyUsedSellingPointTexts
+    }).sellingPointText;
+  } catch (error) {
+    const name = extractText(field("userCognitionName")).replace(/\s+/g, " ").slice(0, 60);
+    const message = error instanceof Error && /^主图/.test(error.message) ? error.message : "主图文案格式不符合要求。";
+    throw new Error(`飞书预检失败：${name || "未命名商品"}（${record.recordId}）${message}`);
+  }
 
   return {
     recordId: record.recordId,

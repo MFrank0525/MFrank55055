@@ -67,11 +67,9 @@ export function formatSelectedMainImageCopyForPrompt(value: string): string {
 export function parseMainImageCandidateText(value: string): string[] {
   const normalized = value.replace(/\r/g, "\n").trim();
   if (!normalized) return [];
-  const parts = /\n/.test(normalized)
-    ? normalized.split(/\n+/)
-    : normalized
-        .replace(/(^|[，,、；;|])\s*(?:\d+|[一二三四五六七八九十]+)\s*、(?=[^，,、；;|])/g, "$1")
-        .split(/[，,、；;|]+/);
+  const parts = normalized.split(/\n+/).flatMap(line => line
+    .replace(/(^|[，,、；;|｜])\s*(?:\d+|[一二三四五六七八九十]+)\s*、(?=[^，,、；;|｜])/g, "$1")
+    .split(/[，,、；;|｜]+/));
   return Array.from(new Set(parts
     // Only remove an actual list marker. The delimiter is mandatory so a
     // product specification such as "200ml大容量" or "60g/支" keeps its

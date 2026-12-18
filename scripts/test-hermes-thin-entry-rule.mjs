@@ -1,3 +1,4 @@
+import "./test-listing-start-recovery.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
@@ -71,8 +72,9 @@ assert.match(
 );
 assert.match(
   controllerSource,
-  /Feishu assets refresh failed before project controller start[\s\S]*formatFeishuCacheValidationFailureForOperator/,
-  "refresh-first start failures must prefer compact Feishu cache validation details instead of raw command output"
+  /runFeishuAssetsRefreshForStart[\s\S]*refreshFailureSummary\([\s\S]*atomicWriteJson\(refreshFailureFile[\s\S]*throw new Error\(summary\)/,
+  "refresh-first start failures must persist current validation details separately without raw command output"
 );
 
 console.log("hermes thin entry rule passed");
+await import("./test-listing-paid-recovery.mjs");

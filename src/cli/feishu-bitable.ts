@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { atomicWriteJson } from "../utils/atomic-file.js";
 import path from "node:path";
 import { buildFeishuBatchFingerprint } from "../autolist/feishu-batch-rules.js";
 import {
@@ -236,12 +237,12 @@ async function main(): Promise<void> {
 
   if (args.mode === "assets") {
     if (!payload.ok) {
-      const outFile = path.resolve(args.outFile);
-      fs.mkdirSync(path.dirname(outFile), { recursive: true });
-      fs.writeFileSync(outFile, `${JSON.stringify({ ...payload, downloadedFiles: [], removedStaleFiles: [] }, null, 2)}\n`, "utf8");
-      console.log(JSON.stringify({ ok: false, count: payload.count, downloadedFileCount: 0, removedStaleFileCount: 0, outFile, invalidRecords }, null, 2));
-      process.exitCode = 1;
-      return;
+      // Never replace a previously locked batch with an invalid refresh.
+      const problems = [
+        ...missingMappedFields.map(field => "缺少表头 " + field),
+        ...invalidRecords.map(row => row.recordId + " 缺少 " + row.missing.join("、"))
+      ];
+      throw new Error("飞书预检失败：" + problems.slice(0, 3).join("；"));
     }
     const downloadResult = await downloadFeishuProductAssets({
       token,
@@ -260,7 +261,7 @@ async function main(): Promise<void> {
       downloadedFiles: downloadResult.downloadedFiles,
       removedStaleFiles: downloadResult.removedStaleFiles
     };
-    fs.writeFileSync(outFile, `${JSON.stringify(assetPayload, null, 2)}\n`, "utf8");
+    atomicWriteJson(outFile, assetPayload);
     console.log(
       JSON.stringify(
         {
@@ -299,6 +300,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(error instanceof Error && error.message.startsWith("飞书预检失败：") ? error.message : error);
   process.exit(1);
 });
