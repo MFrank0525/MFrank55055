@@ -10,10 +10,10 @@ import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
 import {SCENE_LOCATION_CONCEPTS} from "../dist/src/autolist/scene-location-rules.js";
-import {profile,conversation,withTab,inspect,submit} from "./scene-web-browser.mjs";
+import {profile,conversation,withTab,inspect,submit,restoreTopic,origin} from "./scene-web-browser.mjs";
 
 const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
-const binding=root=>{
+export const binding=root=>{
   const file=path.join(webDirectory(root),"topic.json");
   if(!fs.existsSync(file))return null;
   const {url}=read(file);
@@ -52,7 +52,7 @@ export function decodeReply(text,ticket){
   return {ticket,scenes};
 }
 
-const services={withTab,inspect,submit,now:Date.now};
+const services={withTab,inspect,submit,restoreTopic,now:Date.now};
 const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expected-one-project-tab",
   "login-or-editor","draft-changed","page-changed","timeout","invalid-reply","manual-interruption","local-job",
   "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
@@ -69,10 +69,12 @@ export async function webTick(root,io=services){
     if(jobs.some(j=>j.phase==="held") || jobs.filter(j=>j.phase==="waiting").length>1)return "held";
     const job=jobs.find(j=>j.phase==="waiting")??jobs.find(j=>j.phase==="ready");
     if(!job)return "idle";
+    if(job.retryAt && job.retryAt>io.now())return "backoff";
     const save=changes=>{
       Object.assign(job,changes);
       atomicWriteJson(path.join(dir,"questions",job.key+".json"),job);
     };
+    let attached=false;
     try{
       const url=binding(root);
       if(!url)return "unbound";
@@ -87,7 +89,17 @@ export async function webTick(root,io=services){
       if(job.phase==="ready" && modelBusy(root))return "busy";
       if(job.attempted && io.now()-(job.resumeTime??job.attempted)>15*60_000)throw Error("timeout");
       return await io.withTab(async page=>{
+        attached=true;
+        if(paused())return "idle";
+        // Home after a browser restart is recoverable once per question.
+        // Never replace a chat. Re-read and verify on a separate worker pass.
+        if(io.restoreTopic && page.url()===origin+"/" && !job.restoreAttempted){
+          save({restoreAttempted:true});
+          await io.restoreTopic(page,url);
+          return "restored";
+        }
         const state=await io.inspect(page,url);
+        if(job.connectionFailures)save({connectionFailures:0,retryAt:0,reason:null});
         if(paused())return "idle";
         if(job.phase==="ready"){
           if(job.attempted)throw Error("missing-receipt");
@@ -95,7 +107,7 @@ export async function webTick(root,io=services){
             throw Error("not-ready");
           await io.submit(page,url,prompt,state,()=>{
             if(paused())throw Error("manual-interruption");
-            save({phase:"waiting",ticket,attempted:io.now(),topic:digest(url),baseline:digest(state.last)});
+            save({phase:"waiting",connectionFailures:0,retryAt:0,reason:null,ticket,attempted:io.now(),topic:digest(url),baseline:digest(state.last)});
           });
           return "waiting";
         }
@@ -122,6 +134,15 @@ export async function webTick(root,io=services){
         return "received";
       });
     }catch(error){
+      // Retry an absent transport only before the page callback starts. A send
+      // whose acknowledgement is unknown must stay behind the manual hold.
+      if (!attached && error.message==="browser-unavailable" &&
+          ((!job.attempted && job.phase==="ready") || (job.attempted && job.phase==="waiting")) &&
+          (job.connectionFailures??0)<3) {
+        const connectionFailures=(job.connectionFailures??0)+1;
+        save({connectionFailures,retryAt:io.now()+[60000,120000,180000][connectionFailures-1],reason:error.message});
+        return "backoff";
+      }
       save({phase:"held",reason:known.has(error.message)?error.message:"unconfirmed"});
       return "held";
     }
@@ -131,7 +152,15 @@ export async function webTick(root,io=services){
 if(process.argv[1]===fileURLToPath(import.meta.url)){
   const cmd=process.argv[2]||"status";
   const pause=path.join(webDirectory(library),"pause");
-  if(cmd==="open"){
+  if(cmd==="restore"){
+    const lease={leaseFile:path.join(webDirectory(library),"owner.json")};
+    acquireBrowserProfileLease(lease);
+    try{
+      const url=binding(library);
+      if(!url)throw Error("missing-binding");
+      console.log(await withTab(page=>restoreTopic(page,url)));
+    }finally{releaseBrowserProfileLease(lease);}
+  }else if(cmd==="open"){
     const url=binding(library);
     if(!url)throw Error("missing-binding");
     if(fs.lstatSync(profile+"/SingletonLock",{throwIfNoEntry:false}))throw Error("browser-already-open");
@@ -146,10 +175,10 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
     try{
       for(const job of webJobs(library).filter(j=>j.phase==="held")){
         atomicWriteJson(path.join(webDirectory(library),"questions",job.key+".json"),
-          {...job,phase:job.attempted?"waiting":"ready",reason:null,...(job.attempted?{resumeTime:Date.now()}:{})});
+          {...job,phase:job.attempted?"waiting":"ready",reason:null,connectionFailures:0,retryAt:0,...(job.attempted?{resumeTime:Date.now()}:{})});
       }
       fs.rmSync(pause,{force:true});
     }finally{releaseBrowserProfileLease(lease);}
-  }else if(cmd!=="status")throw Error("Expected status, pause, resume or open");
+  }else if(cmd!=="status")throw Error("Expected status, pause, resume, restore or open");
   console.log(JSON.stringify(webStatus(library)));
 }

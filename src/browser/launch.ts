@@ -12,7 +12,6 @@ const REMOTE_DEBUGGING_PORTS = [9333, 9444, 9555, 9666];
 const DEBUG_ENDPOINT_REQUEST_TIMEOUT_MS = 3000;
 const CDP_CONNECT_TIMEOUT_MS = 10000;
 const CDP_DISCONNECT_TIMEOUT_MS = 5000;
-let activeRemoteDebuggingPort = REMOTE_DEBUGGING_PORTS[0];
 const DOUYIN_SHOP_URL = "https://fxg.jinritemai.com/ffa/g/spu-record";
 let playwrightDialogRaceGuardInstalled = false;
 const connectedAutomationBrowsers = new Set<Browser>();
@@ -81,256 +80,178 @@ export function resolveBrowserExecutable(): string {
   return found;
 }
 
-async function isDebugEndpointReady(port = activeRemoteDebuggingPort): Promise<boolean> {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
-      signal: AbortSignal.timeout(DEBUG_ENDPOINT_REQUEST_TIMEOUT_MS)
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
+const ps = process.platform === "darwin" ? "/bin/ps" : "ps";
+const lsof = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
+
+// Do not match browser-profile-fallback, Chrome helpers, or a different port
+// whose decimal representation happens to start with the same digits.
+export function matchesBrowserOwner(command: string, userDataDir: string, port: number): boolean {
+  const args = command.trim().split(/\s+(?=--)/).map(arg => arg.trim());
+  const profiles = args.filter(x => x.startsWith("--user-data-dir="));
+  const ports = args.filter(x => x.startsWith("--remote-debugging-port=")).map(x => x.split(/\s/)[0]);
+  return profiles.length === 1 && profiles[0] === `--user-data-dir=${userDataDir}` &&
+    ports.length === 1 && ports[0] === `--remote-debugging-port=${port}` &&
+    args.filter(x => x.startsWith("--remote-debugging-address=")).length === 1 &&
+    args.some(x => /^--remote-debugging-address=127\.0\.0\.1(?:\s|$)/.test(x)) && !args.some(x => x.startsWith("--type="));
 }
 
-async function waitForDebugEndpoint(port = activeRemoteDebuggingPort, timeoutMs = 25000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await isDebugEndpointReady(port)) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  throw new Error("Remote debugging browser did not become ready in time.");
-}
-
-function isExpectedRemoteBrowserProcessRunning(userDataDir: string, port: number): boolean {
-  if (process.platform === "win32") {
-    return false;
-  }
-  const listenerResult = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], { encoding: "utf8" });
-  if (listenerResult.status !== 0 || !listenerResult.stdout) {
-    return false;
-  }
-  const listenerPids = listenerResult.stdout
-    .split(/\r?\n/)
-    .filter((line) => /^p\d+$/.test(line))
-    .map((line) => Number(line.slice(1)))
-    .filter((pid) => Number.isInteger(pid) && pid > 0);
-  if (!listenerPids.length) {
-    return false;
-  }
-  const userDataArg = normalizeUserDataDirArg(userDataDir);
-  const portArg = `--remote-debugging-port=${port}`;
-  return listenerPids.every((pid) => {
-    const processResult = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-    const command = processResult.status === 0 ? processResult.stdout.trim() : "";
-    return command.includes(userDataArg) && command.includes(portArg) && !command.includes(" --type=");
+function listenerPids(port: number): number[] {
+  const result = spawnSync(lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], {
+    encoding: "utf8", timeout: 3000
   });
+  if (result.status === 1 && !result.stdout && !result.stderr) return [];
+  if (result.error || result.status !== 0 || !result.stdout) throw Error("browser-listener-check-unavailable");
+  const pids = result.stdout.split(/\r?\n/).filter(s => /^p\d+$/.test(s)).map(s => Number(s.slice(1)));
+  if (!pids.length || pids.some(pid => pid <= 1)) throw Error("browser-listener-unknown");
+  return [...new Set(pids)];
 }
 
-async function canConnectOverCdp(userDataDir: string, port = activeRemoteDebuggingPort): Promise<boolean> {
-  if (!isExpectedRemoteBrowserProcessRunning(userDataDir, port)) {
-    return false;
-  }
+function ownsBrowser(pid: number, userDataDir: string, port: number): boolean {
+  const result = spawnSync(ps, ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf8", timeout: 3000 });
+  if (result.error) throw Error("browser-owner-check-unavailable");
+  if (result.status !== 0 || !matchesBrowserOwner(result.stdout, userDataDir, port)) return false;
+  const name = spawnSync(ps, ["-ww", "-p", String(pid), "-o", "comm="], {encoding: "utf8", timeout: 3000});
+  if (name.error) throw Error("browser-owner-check-unavailable");
+  return name.status === 0 && /^(?:Google Chrome(?: for Testing)?|Microsoft Edge|chrome|chromium|chromium-browser)$/i
+    .test(path.basename(name.stdout.trim()));
+}
+
+export function verifiedListener(userDataDir: string, port: number, argPort = port): number | undefined {
+  const pids = listenerPids(port);
+  return pids.length === 1 && ownsBrowser(pids[0], userDataDir, argPort) ? pids[0] : undefined;
+}
+
+async function canConnectOverCdp(userDataDir: string, port: number, pid: number): Promise<string | undefined> {
+  if (verifiedListener(userDataDir, port) !== pid) throw Error("browser-owner-changed");
+  let response: Response;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
-      signal: AbortSignal.timeout(DEBUG_ENDPOINT_REQUEST_TIMEOUT_MS)
+    response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      redirect: "manual", signal: AbortSignal.timeout(DEBUG_ENDPOINT_REQUEST_TIMEOUT_MS)
     });
-    if (!response.ok) {
-      return false;
-    }
-    const version = (await response.json().catch(() => undefined)) as { webSocketDebuggerUrl?: string; Browser?: string } | undefined;
-    return Boolean(version?.webSocketDebuggerUrl && String(version.Browser || "").toLowerCase().includes("chrome"));
-  } catch {
-    return false;
+  } catch (error) {
+    // Only repeated transport timeouts qualify for browser retirement.
+    if (error instanceof Error && error.name === "TimeoutError") return undefined;
+    throw Error("browser-probe-unavailable");
   }
+  if (response.ok) {
+    const version = await response.json().catch(() => null) as { Browser?: string; webSocketDebuggerUrl?: string } | null;
+    const address = version?.webSocketDebuggerUrl;
+    const base = `ws://127.0.0.1:${port}`;
+    if (address?.startsWith(base) && /^\/devtools\/browser\/[a-f0-9-]+$/i.test(address.slice(base.length)) &&
+        /^(Chrome|HeadlessChrome|Edg)\//.test(version?.Browser || "")) return address;
+  }
+  throw Error("browser-invalid-endpoint");
 }
 
-function normalizeUserDataDirArg(userDataDir: string): string {
-  return `--user-data-dir=${userDataDir}`;
+function pause(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
-function killRemoteDebuggingBrowserProcesses(userDataDir: string, port?: number): number[] {
-  if (process.platform === "win32") {
-    return [];
+// Recovery is allowed only for a repeatedly unresponsive, still-owned listener.
+async function retireUnresponsiveBrowser(userDataDir: string, port: number, pid: number): Promise<void> {
+  if (pid <= 1 || verifiedListener(userDataDir, port) !== pid) throw Error("browser-owner-changed");
+  process.kill(pid, "SIGTERM");
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await pause(250);
+    if (!listenerPids(port).includes(pid)) return;
   }
-  const result = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" });
-  if (result.status !== 0 || !result.stdout) {
-    return [];
-  }
-  const userDataArg = normalizeUserDataDirArg(userDataDir);
-  const portArg = port ? `--remote-debugging-port=${port}` : "--remote-debugging-port=";
-  const killed: number[] = [];
-  for (const line of result.stdout.split(/\r?\n/)) {
-    const match = line.trim().match(/^(\d+)\s+(.+)$/);
-    if (!match) {
-      continue;
-    }
-    const pid = Number(match[1]);
-    const command = match[2];
-    if (!Number.isInteger(pid) || pid <= 0 || !command.includes(userDataArg) || !command.includes(portArg)) {
-      continue;
-    }
-    try {
-      process.kill(pid, "SIGTERM");
-      killed.push(pid);
-    } catch {
-      // Process may have already exited.
-    }
-  }
-  return killed;
+  throw Error("browser-shutdown-timeout");
 }
 
-async function waitForDebugEndpointClosed(port: number, timeoutMs = 5000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (!(await isDebugEndpointReady(port))) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-}
-
-async function ensureRemoteBrowser(userDataDir: string, excludedPorts = new Set<number>()): Promise<void> {
-  for (const port of REMOTE_DEBUGGING_PORTS) {
-    if (excludedPorts.has(port)) {
-      continue;
-    }
-    const endpointReady = await isDebugEndpointReady(port);
-    const cdpUsable = await canConnectOverCdp(userDataDir, port);
-    if (cdpUsable) {
-      activeRemoteDebuggingPort = port;
-      return;
-    }
-    if (endpointReady && !isExpectedRemoteBrowserProcessRunning(userDataDir, port)) {
-      const relocated = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-      if (relocated.length) {
-        logWarn(`terminated this profile's browser on shared port ${port} before relocating: ${relocated.join(", ")}`);
-      }
-      logWarn(`remote debugging port ${port} is occupied by another browser profile; skipping`);
-      continue;
-    }
-    if (endpointReady) {
-      logWarn(`remote debugging endpoint on port ${port} belongs to this profile but is not Playwright-compatible; trying another port`);
-      const killed = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-      if (killed.length) {
-        logWarn(`terminated stale remote debugging browser process(es) on port ${port}: ${killed.join(", ")}`);
-        await waitForDebugEndpointClosed(port);
-      }
-    }
-  }
-
+async function ensureRemoteBrowser(userDataDir: string, excludedPorts: Set<number>): Promise<number> {
   const executable = resolveBrowserExecutable();
-  let lastError: Error | null = null;
   for (const port of REMOTE_DEBUGGING_PORTS) {
-    if (excludedPorts.has(port)) {
-      continue;
-    }
-    if (await isDebugEndpointReady(port)) {
-      logWarn(`remote debugging port ${port} is already occupied by an incompatible browser; skipping launch on this port`);
-      continue;
-    }
-    const stale = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-    if (stale.length) {
-      logWarn(`cleared stale remote debugging browser process(es) before launch on port ${port}: ${stale.join(", ")}`);
-      await waitForDebugEndpointClosed(port);
-    }
-    logInfo(`starting reusable browser: ${executable}`);
-    const child = spawn(
-      executable,
-      [
-        `--remote-debugging-port=${port}`,
-        "--remote-debugging-address=127.0.0.1",
-        `--user-data-dir=${userDataDir}`,
-        "--no-first-run",
-        "--disable-blink-features=AutomationControlled",
-        "about:blank"
-      ],
-      {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: false
-      }
-    );
+    if (excludedPorts.has(port) || listenerPids(port).length) continue;
+    const child = spawn(executable, [
+      `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1",
+      `--user-data-dir=${userDataDir}`, "--no-first-run", "about:blank"
+    ], { detached: true, stdio: "ignore", windowsHide: false });
+    let failed = false;
+    child.once("error", () => { failed = true; });
     child.unref();
-    try {
-      await waitForDebugEndpoint(port);
-      activeRemoteDebuggingPort = port;
-      return;
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      try {
-        process.kill(child.pid || 0, "SIGTERM");
-      } catch {
-        // Child may have already exited.
-      }
-      const killed = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-      if (killed.length) {
-        logWarn(`cleaned failed remote debugging browser process(es) on port ${port}: ${killed.join(", ")}`);
-        await waitForDebugEndpointClosed(port);
-      }
+    const start = Date.now();
+    while (!failed && Date.now() - start < 25000) {
+      await pause(500);
+      const pid = verifiedListener(userDataDir, port);
+      if (pid && await canConnectOverCdp(userDataDir, port, pid)) return port;
+      if (child.exitCode !== null || child.signalCode !== null) break;
     }
+    // Chrome may have handed off to an existing window. Never kill a process
+    // group, attach to a foreign listener, or keep spawning blank tabs.
+    throw Error("browser-start-not-verified");
   }
-  throw lastError || new Error("Remote debugging browser did not become ready in time.");
+  throw Error("browser-no-free-port");
 }
 
-async function connectBrowser(): Promise<Browser> {
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${activeRemoteDebuggingPort}`, {
-    timeout: CDP_CONNECT_TIMEOUT_MS
-  });
+export async function attachOwnedBrowser(userDataDir: string, port: number, pid: number): Promise<Browser> {
+  const address = await canConnectOverCdp(userDataDir, port, pid);
+  if (!address) throw Error("browser-probe-timeout");
+  if (verifiedListener(userDataDir, port) !== pid) throw Error("browser-owner-changed");
+  const browser = await chromium.connectOverCDP(address, { timeout: CDP_CONNECT_TIMEOUT_MS });
   connectedAutomationBrowsers.add(browser);
   browser.once("disconnected", () => connectedAutomationBrowsers.delete(browser));
+  if (verifiedListener(userDataDir, port) !== pid) throw Error("browser-owner-changed");
   return browser;
 }
 
-async function connectBrowserWithRecovery(userDataDir: string): Promise<Browser> {
-  for (const port of REMOTE_DEBUGGING_PORTS) {
-    if (!isExpectedRemoteBrowserProcessRunning(userDataDir, port)) {
-      if (await isDebugEndpointReady(port)) {
-        const relocated = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-        if (relocated.length) {
-          logWarn(`terminated this profile's browser on shared port ${port} before relocating: ${relocated.join(", ")}`);
-        }
-        logWarn(`remote debugging port ${port} is occupied by another browser profile; skipping`);
-      }
-      continue;
+export function existingShopBrowser() {
+  for (const userDataDir of [getUserDataDir(), getFallbackUserDataDir()]) {
+    for (const port of REMOTE_DEBUGGING_PORTS) {
+      const pid = verifiedListener(userDataDir, port);
+      if (pid) return { userDataDir, port, pid };
     }
-    activeRemoteDebuggingPort = port;
+  }
+  return undefined;
+}
+
+export async function reuseOrRetire<T>(actions: {
+  attach: () => Promise<T>;
+  probe: () => Promise<string | undefined>;
+  stillOwned: () => boolean;
+  retire: () => Promise<void>;
+  wait: (ms: number) => Promise<void>;
+}): Promise<T | undefined> {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return await connectBrowser();
+      return await actions.attach();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logWarn(`remote debugging browser on port ${port} failed real Playwright connection: ${message}`);
-      const killed = killRemoteDebuggingBrowserProcesses(userDataDir, port);
-      if (killed.length) {
-        logWarn(`terminated stale remote debugging browser process(es) on port ${port}: ${killed.join(", ")}`);
-        await waitForDebugEndpointClosed(port);
-      }
+      if (!actions.stillOwned()) throw error;
+      if (attempt === 0) await actions.wait(1200);
     }
   }
-  await ensureRemoteBrowser(userDataDir);
-  try {
-    return await connectBrowser();
-  } catch (error) {
-    const failedPort = activeRemoteDebuggingPort;
-    const message = error instanceof Error ? error.message : String(error);
-    logWarn(`remote debugging browser connection failed on port ${failedPort}; restarting browser before retry: ${message}`);
-    const killed = killRemoteDebuggingBrowserProcesses(userDataDir, activeRemoteDebuggingPort);
-    if (killed.length) {
-      logWarn(`terminated stale remote debugging browser process(es) on port ${failedPort}: ${killed.join(", ")}`);
-      await waitForDebugEndpointClosed(activeRemoteDebuggingPort);
-    }
-    await ensureRemoteBrowser(userDataDir, new Set([failedPort]));
-    return connectBrowser();
+  if (await actions.probe()) throw Error("browser-responsive-cdp-attach-failed");
+  await actions.wait(1500);
+  if (await actions.probe()) return actions.attach();
+  if (!actions.stillOwned()) throw Error("browser-owner-changed");
+  await actions.retire();
+  return undefined;
+}
+
+async function connectBrowserWithRecovery(userDataDir: string): Promise<Browser> {
+  const prior = existingShopBrowser();
+  const excluded = new Set<number>();
+  if (prior) {
+    const { port, pid } = prior;
+    userDataDir = prior.userDataDir;
+    const browser = await reuseOrRetire({
+      attach: () => attachOwnedBrowser(userDataDir, port, pid),
+      probe: () => canConnectOverCdp(userDataDir, port, pid),
+      stillOwned: () => verifiedListener(userDataDir, port) === pid,
+      retire: () => retireUnresponsiveBrowser(userDataDir, port, pid),
+      wait: pause
+    });
+    if (browser) return browser;
+    excluded.add(port);
   }
+  const port = await ensureRemoteBrowser(userDataDir, excluded);
+  const pid = verifiedListener(userDataDir, port);
+  if (!pid) throw Error("browser-start-not-verified");
+  return attachOwnedBrowser(userDataDir, port, pid);
 }
 
 function pageMatchesWorkspace(page: Page, key: WorkspacePageKey): boolean {
-  const url = page.url();
-  if (key === "shop") {
-    return url.includes("fxg.jinritemai.com");
-  }
-  return false;
+  try { return key === "shop" && new URL(page.url()).origin === "https://fxg.jinritemai.com"; }
+  catch { return false; }
 }
 
 async function ensureWorkspacePages(context: BrowserContext): Promise<void> {
@@ -371,14 +292,7 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
     browserProfileLeaseHeld = true;
   }
   try {
-    let browser: Browser;
-    try {
-      browser = await connectBrowserWithRecovery(getUserDataDir());
-    } catch (error) {
-      logWarn(`primary browser profile failed, retrying fallback profile: ${(error as Error).message}`);
-      browser = await connectBrowserWithRecovery(getFallbackUserDataDir());
-    }
-
+    const browser = await connectBrowserWithRecovery(getUserDataDir());
     const existingContext = browser.contexts()[0];
     if (existingContext) {
       watchDoudianAccess(existingContext);
@@ -395,8 +309,7 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
     await assertDoudianWorkspace(context);
     return context;
   } catch (error) {
-    releaseBrowserProfileLease({ leaseFile: browserProfileLeaseFile });
-    browserProfileLeaseHeld = false;
+    await disconnectAutomationBrowserConnections();
     throw error;
   }
 }

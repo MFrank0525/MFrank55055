@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import {fileURLToPath} from "node:url";
-import {execFileSync} from "node:child_process";
+import {verifiedListener} from "../dist/src/browser/launch.js";
 import {chromium} from "playwright";
 
 export const profile=fileURLToPath(new URL("../data/auto-listing/deepseek-browser-profile",import.meta.url));
@@ -13,17 +13,17 @@ function endpoint(){
   try{
     const pid=fs.readlinkSync(profile+"/SingletonLock").match(/-(\d+)$/)?.[1];
     if(!pid)throw Error();
-    const args=execFileSync("/bin/ps",["-p",pid,"-o","command="],{encoding:"utf8",timeout:3000}).trim().split(/\s+/);
-    if(!args.includes("--user-data-dir="+profile)||!args.includes("--remote-debugging-address=127.0.0.1")||
-       !args.includes("--remote-debugging-port=0"))throw Error();
     const [port,channel]=fs.readFileSync(profile+"/DevToolsActivePort","utf8").trim().split("\n");
     if(!/^\d{1,5}$/.test(port)||!/^\/devtools\/browser\/[a-f0-9-]+$/i.test(channel))throw Error();
+    if(Number(port)<1 || Number(port)>65535 || verifiedListener(profile,Number(port),0)!==Number(pid))throw Error();
     return "ws://127.0.0.1:"+port+channel;
   }catch{throw Error("browser-unavailable");}
 }
 export async function withTab(work){
-  const browser=await chromium.connectOverCDP(endpoint(),{timeout:6000}).catch(()=>{throw Error("browser-unavailable");});
+  const address=endpoint();
+  const browser=await chromium.connectOverCDP(address,{timeout:6000}).catch(()=>{throw Error("browser-unavailable");});
   try{
+    if(endpoint()!==address)throw Error("browser-unavailable");
     const tabs=browser.contexts().flatMap(context=>context.pages()).filter(p=>p.url().startsWith(origin+"/"));
     if(tabs.length!==1)throw Error("expected-one-project-tab");
     const tab=tabs[0];
@@ -33,7 +33,12 @@ export async function withTab(work){
     return await work(tab);
   }finally{
     // connectOverCDP owns only the connection, not the user's Chrome process.
-    await browser.close();
+    let timer;
+    try{
+      await Promise.race([browser.close(),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error("disconnect-timeout")),5000);
+      })]);
+    }finally{clearTimeout(timer);}
   }
 }
 
@@ -67,6 +72,31 @@ export async function inspect(page,url){
   if(!state.signed || await page.locator(editor).count()!==1)throw Error("login-or-editor");
   if(page.url()!==url)throw Error("wrong-topic");
   return state;
+}
+
+// Explicit recovery only. Do not navigate away from another chat or an unfinished draft.
+export async function restoreTopic(page,url){
+  if(!conversation(url))throw Error("invalid-binding");
+  if(page.url()===url){await inspect(page,url);return "already-bound";}
+  const home=origin+"/";
+  const entry=page.locator('a[href="'+new URL(url).pathname+'"]');
+  const check=async()=>{
+    if(page.url()!==home)throw Error("wrong-topic");
+    const state=await inspect(page,home);
+    if(state.generating||state.count||await page.locator(editor).inputValue()!=="")throw Error("draft-present");
+    if(await page.locator('input[type=file]').evaluateAll(items=>items.some(e=>e.files?.length)) ||
+      await page.locator('[class*="attachment"]:visible,[class*="file-card"]:visible').count())throw Error("draft-present");
+    if(await entry.count()!==1||!await entry.isVisible()||await entry.getAttribute("target")==="_blank")
+      throw Error("topic-not-unique");
+  };
+  await check();
+  await page.waitForTimeout(1600);
+  await check();
+  await entry.click({timeout:4000});
+  await page.waitForURL(url,{timeout:10000});
+  await page.locator(".ds-message").last().waitFor({state:"visible",timeout:10000});
+  await inspect(page,url);
+  return "restored";
 }
 
 // Input and submission are two distinct stages. Allow the page to settle,

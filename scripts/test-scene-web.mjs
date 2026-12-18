@@ -8,7 +8,7 @@ import {queueQuestion,webDirectory} from "../dist/src/autolist/scene-web-queue.j
 import {teacherRequest} from "../dist/src/autolist/scene-lesson-action.js";
 import {queueCounts} from "../dist/src/autolist/scene-queue-action.js";
 import {LOCAL_QWEN_SCENE_PLANNER_VERSION as version,LOCAL_QWEN_SCENE_MODEL as model} from "../dist/src/autolist/qwen-scene-planner.js";
-import {conversation,inspect,submit} from "./scene-web-browser.mjs";
+import {conversation,inspect,submit,restoreTopic,origin} from "./scene-web-browser.mjs";
 import {webTick,webStatus,decodeReply} from "./scene-web.mjs";
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"scene-web-"));
@@ -37,7 +37,21 @@ try{
   const output=JSON.stringify({ticket,scenes});
   assert.throws(()=>decodeReply(output,"different"));
   assert.throws(()=>decodeReply(JSON.stringify({ticket,scenes:scenes.slice(1)}),ticket));
+  const down={...io,withTab:async()=>{throw Error("browser-unavailable");}};
+  assert.equal(await webTick(root,down),"backoff");
+  assert.equal(await run(),"backoff");
+  assert.equal(sends,0);
+  clock+=60001;
+  let restores=0;
+  const home={...io,withTab:async work=>work({url:()=>origin+"/"}),restoreTopic:async(p,u)=>{assert.equal(u,url);restores++;}};
+  assert.equal(await webTick(root,home),"restored");
+  assert.equal(restores,1);
+  assert.equal(sends,0);
   assert.equal(await run(),"waiting");
+  assert.equal(await webTick(root,down),"backoff");
+  assert.equal(await run(),"backoff");
+  assert.equal(sends,1);
+  clock+=60001;
   assert.equal(await run(),"waiting");
   snapshot={last:prompt,previous:"说明",answer:false};
   assert.equal(await run(),"waiting");
@@ -70,6 +84,16 @@ try{
     <script>document.querySelector("textarea").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();document.body.dataset.sent="yes"}}</script>
   `}));
   await page.goto(url);
+  assert.equal(await restoreTopic(page,url),"already-bound");
+  await assert.rejects(restoreTopic(page,url+"x"),/wrong-topic/);
+  await page.goto(origin+"/");
+  await page.locator(".ds-message").evaluateAll(items=>items.forEach(e=>e.remove()));
+  await page.locator("textarea").fill("manual draft");
+  await assert.rejects(restoreTopic(page,url),/draft-present/);
+  assert.equal(page.url(),origin+"/");
+  await page.locator("textarea").fill("");
+  assert.equal(await restoreTopic(page,url),"restored");
+  assert.equal(page.url(),url);
   const prior=await inspect(page,url);
   await assert.rejects(inspect(page,url+"x"),/wrong-topic/);
   await page.locator("textarea").fill("manual");

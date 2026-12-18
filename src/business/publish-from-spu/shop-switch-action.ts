@@ -1325,4 +1325,4 @@ export async function ensureShopContext(page: Page, runtimeDir: string, shopFold
   throw lastError;
 }
 
-export { dismissKnownShopSwitchInformationalOverlay };
+export { dismissKnownShopSwitchInformationalOverlay, detectCurrentShopName, isDoudianLoginRequired };
