@@ -1,3 +1,4 @@
+import { queueQuestion } from "./scene-web-queue.js";
 import {adapterCandidates} from "./scene-release.js";
 import { trialExample, type Trial } from "./scene-experience.js";
 import { foreground } from "./scene-priority-action.js";
@@ -451,6 +452,7 @@ async function planScenes(options: {
   batch?: string;
   record?: string;
   learningRoot?: string;
+  webTeaching?: boolean;
   sellingPointText: string;
   userCognitionName?: string;
   brandedGenericName?: string;
@@ -586,7 +588,11 @@ async function planScenes(options: {
         scenes:selected.map(x => x.scene), productName
       }))) : "",
       revision:sellingPointDigest, trial, challengers, reviewed, selected:selected.map(x => x.id), rejected};
-    try {caseId=saveCase(root,evidence);}
+    try {
+      caseId=saveCase(root,evidence);
+      if(options.webTeaching && !options.simulateOnly && options.record && options.batch)
+        queueQuestion(root,caseId);
+    }
     catch(error){console.warn("Scene learning archive unavailable. Skipping training for this task.",String(error));}
     if (selected.length !== 5) {
       fs.writeFileSync(rawFile,rawResponse,"utf8");

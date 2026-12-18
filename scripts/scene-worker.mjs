@@ -43,7 +43,14 @@ export async function tick(root,work=services){
 }
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){
+  // Isolate Chrome failures and missing browser dependencies from local learning.
+  try {
+    const {webTick}=await import("./scene-web.mjs");
+    await webTick(library);
+  } catch {
+    console.warn("DeepSeek teacher unavailable. Local learning continues.");
+  }
   await tick(library);
-  const outdated=Math.max(...["cases","feedback"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
+  const outdated=Math.max(...["cases","feedback","pending","web-teacher/questions"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
   if(outdated&&!modelBusy(library))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});
 }

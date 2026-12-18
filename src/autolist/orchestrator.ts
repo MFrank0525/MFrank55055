@@ -442,6 +442,7 @@ async function executeTaskChain(
       assertNotPaused(pauseSignalFile, current.taskId, step);
       const promptCount = getProductCategoryPlan(current.feishuProductRecord?.productCategory).promptCount;
       const scenePlanArtifact = await generatePosterScenesWithLocalQwen({
+        webTeaching: !simulateOnly,
         batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
         runtimeDir,
         taskId: current.taskId,
@@ -509,6 +510,7 @@ async function executeTaskChain(
           )
         );
         const regeneratedScenePlanArtifact = await generatePosterScenesWithLocalQwen({
+          webTeaching: !simulateOnly,
           batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
           runtimeDir,
           taskId: current.taskId,

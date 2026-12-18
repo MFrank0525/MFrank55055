@@ -1,0 +1,155 @@
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {execFileSync} from "node:child_process";
+import {library,loadCase,digest} from "../dist/src/autolist/scene-learning.js";
+import {webQuestionKey,webDirectory} from "../dist/src/autolist/scene-web-queue.js";
+import {teacherRequest,parseReferences} from "../dist/src/autolist/scene-lesson-action.js";
+import {enqueue,pendingTeacherCases} from "../dist/src/autolist/scene-queue-action.js";
+import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
+import {SCENE_LOCATION_CONCEPTS} from "../dist/src/autolist/scene-location-rules.js";
+import {profile,conversation,withTab,inspect,submit} from "./scene-web-browser.mjs";
+
+const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
+const binding=root=>{
+  const file=path.join(webDirectory(root),"topic.json");
+  if(!fs.existsSync(file))return null;
+  const {url}=read(file);
+  if(!conversation(url))throw Error("invalid-binding");
+  return url;
+};
+export function webJobs(root){
+  const dir=path.join(webDirectory(root),"questions");
+  if(!fs.existsSync(dir))return [];
+  return fs.readdirSync(dir).filter(name=>/^[0-9a-f]{64}\.json$/.test(name)).map(name=>{
+    const job=read(path.join(dir,name));
+    if(job.key+".json"!==name || !/^[0-9a-f]{64}$/.test(job.caseId) ||
+      !["ready","waiting","held","received"].includes(job.phase))throw Error("invalid-web-job");
+    return job;
+  }).sort((a,b)=>a.created-b.created);
+}
+export function webStatus(root){
+  const jobs=webJobs(root);
+  return {bound:!!binding(root),paused:fs.existsSync(path.join(webDirectory(root),"pause")),
+    ready:jobs.filter(j=>j.phase==="ready").length,waiting:jobs.filter(j=>j.phase==="waiting").length,
+    received:jobs.filter(j=>j.phase==="received").length,holds:jobs.filter(j=>j.phase==="held").map(j=>j.reason)};
+}
+
+export function decodeReply(text,ticket){
+  const code=text.trim().replace(/^(?:json\s*\n|```(?:json)?\s*\n)/i,"").replace(/\n```$/,"");
+  const reply=JSON.parse(code);
+  const scenes=parseReferences(reply,ticket);
+  const locations=new Set();
+  for(const row of scenes){
+    const [place,...parts]=row.split("|").map(p=>p.trim());
+    if(!SCENE_LOCATION_CONCEPTS.includes(place)||parts.length!==4||parts.some(p=>p.length<4||p.length>32))
+      throw Error("invalid-fields");
+    locations.add(place);
+  }
+  if(locations.size!==5)throw Error("duplicate-places");
+  return {ticket,scenes};
+}
+
+const services={withTab,inspect,submit,now:Date.now};
+const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expected-one-project-tab",
+  "login-or-editor","draft-changed","page-changed","timeout","invalid-reply","manual-interruption","local-job",
+  "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
+
+// A pass sends OR reads one message. Between passes Chrome stays open without a connection.
+export async function webTick(root,io=services){
+  const dir=webDirectory(root);
+  const paused=()=>fs.existsSync(path.join(dir,"pause"));
+  if(paused()||!fs.existsSync(path.join(dir,"questions")))return "idle";
+  const lease={leaseFile:path.join(dir,"owner.json")};
+  acquireBrowserProfileLease(lease);
+  try{
+    const jobs=webJobs(root);
+    if(jobs.some(j=>j.phase==="held") || jobs.filter(j=>j.phase==="waiting").length>1)return "held";
+    const job=jobs.find(j=>j.phase==="waiting")??jobs.find(j=>j.phase==="ready");
+    if(!job)return "idle";
+    const save=changes=>{
+      Object.assign(job,changes);
+      atomicWriteJson(path.join(dir,"questions",job.key+".json"),job);
+    };
+    try{
+      const url=binding(root);
+      if(!url)return "unbound";
+      if(job.topic && job.topic!==digest(url))throw Error("topic-changed");
+      if(webQuestionKey(loadCase(root,job.caseId))!==job.key)throw Error("local-job");
+      const {prompt,ticket}=teacherRequest(root,job.caseId);
+      if(job.ticket && job.ticket!==ticket)throw Error("local-job");
+      if(pendingTeacherCases(root).has(job.caseId)){
+        save({phase:"received",reason:null});
+        return "received";
+      }
+      if(job.phase==="ready" && modelBusy(root))return "busy";
+      if(job.attempted && io.now()-(job.resumeTime??job.attempted)>15*60_000)throw Error("timeout");
+      return await io.withTab(async page=>{
+        const state=await io.inspect(page,url);
+        if(paused())return "idle";
+        if(job.phase==="ready"){
+          if(job.attempted)throw Error("missing-receipt");
+          if(!state.answer||state.generating||!state.last||state.last.includes(ticket)||state.previous.includes(ticket))
+            throw Error("not-ready");
+          await io.submit(page,url,prompt,state,()=>{
+            if(paused())throw Error("manual-interruption");
+            save({phase:"waiting",ticket,attempted:io.now(),topic:digest(url),baseline:digest(state.last)});
+          });
+          return "waiting";
+        }
+        if(!job.attempted || !job.ticket || !job.baseline)throw Error("missing-receipt");
+        // Never issue a second send, including after a lost Enter acknowledgement.
+        const sameQuestion=text=>text.replace(/\s/g,"")===prompt.replace(/\s/g,"");
+        if(state.generating || sameQuestion(state.last))return "waiting";
+        if(!sameQuestion(state.previous) || !state.answer){
+          if(digest(state.last)===job.baseline)return "waiting";
+          throw Error("manual-interruption");
+        }
+        const hash=digest(state.replyText??state.last);
+        if(job.replyHash!==hash){
+          save({replyHash:hash,observed:io.now()});
+          return "settling";
+        }
+        if(io.now()-job.observed<5000)return "settling";
+        let parsed;
+        try{parsed=decodeReply(state.replyText??state.last,ticket);}
+        catch{throw Error("invalid-reply");}
+        const result=enqueue(root,job.caseId,parsed);
+        if(result.state==="failed")throw Error("local-job");
+        save({phase:"received",reason:null,receipt:result.id});
+        return "received";
+      });
+    }catch(error){
+      save({phase:"held",reason:known.has(error.message)?error.message:"unconfirmed"});
+      return "held";
+    }
+  }finally{releaseBrowserProfileLease(lease);}
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  const cmd=process.argv[2]||"status";
+  const pause=path.join(webDirectory(library),"pause");
+  if(cmd==="open"){
+    const url=binding(library);
+    if(!url)throw Error("missing-binding");
+    if(fs.lstatSync(profile+"/SingletonLock",{throwIfNoEntry:false}))throw Error("browser-already-open");
+    execFileSync("/usr/bin/open",["-na","Google Chrome","--args","--user-data-dir="+profile,
+      "--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1",url]);
+  }else if(cmd==="pause"){
+    fs.mkdirSync(webDirectory(library),{recursive:true});
+    fs.writeFileSync(pause,"pause");
+  }else if(cmd==="resume"){
+    const lease={leaseFile:path.join(webDirectory(library),"owner.json")};
+    acquireBrowserProfileLease(lease);
+    try{
+      for(const job of webJobs(library).filter(j=>j.phase==="held")){
+        atomicWriteJson(path.join(webDirectory(library),"questions",job.key+".json"),
+          {...job,phase:job.attempted?"waiting":"ready",reason:null,...(job.attempted?{resumeTime:Date.now()}:{})});
+      }
+      fs.rmSync(pause,{force:true});
+    }finally{releaseBrowserProfileLease(lease);}
+  }else if(cmd!=="status")throw Error("Expected status, pause, resume or open");
+  console.log(JSON.stringify(webStatus(library)));
+}

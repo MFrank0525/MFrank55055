@@ -28,6 +28,7 @@ export function teacherRequest(root:string, key:string) {
     "五条各用不同地点、活动节点、动作和视角，体现需求产生前的一个瞬间。禁止功效承诺、病变、治疗过程、使用商品、驾驶分心或添加未经批准的人群。",
     "地点枚举："+JSON.stringify(SCENE_LOCATION_CANONICAL_CUES),
     "只返回 JSON，scenes 是五段结构化场景字符串，格式严格为 locationConcept|消费时刻|环境和光线|一个动作|氛围。地点用上面英文枚举，其余每项中文4到32字，竖线分隔，每段最多180字。不要写画面文字、广告、商品位置、分析过程或标题。每条包含可见的需求诱因、一个具体动作和一个克制的环境线索。",
+    "五条使用五个互不重复的地点枚举。保留 ticket 原值，用完整场景替换示例，直接输出纯 JSON，不加代码围栏。",
     JSON.stringify({ticket,scenes:["场景一","场景二","场景三","场景四","场景五"]})
   ].join("\n")};
 }

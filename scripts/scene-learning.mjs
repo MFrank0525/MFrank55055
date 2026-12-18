@@ -1,3 +1,5 @@
+import {webQuestionKey} from "../dist/src/autolist/scene-web-queue.js";
+import {webJobs,webStatus} from "./scene-web.mjs";
 import { enqueue,pendingTeacherCases,queueCounts } from "../dist/src/autolist/scene-queue-action.js";
 import { teacherRequest } from "../dist/src/autolist/scene-lesson-action.js";
 import fs from "node:fs";
@@ -21,7 +23,17 @@ const parents=cases.filter(id=>{
 });
 const taught=new Set(cases.map(id=>loadCase(library,id).lesson?.parent).filter(Boolean));
 const pending=pendingTeacherCases(library);
-const needsRequest=id=>parents.includes(id)&&!taught.has(id)&&!pending.has(id);
+const web=webJobs(library);
+const managed=new Map(web.map(j=>[j.caseId,j.phase]));
+const byKey=new Map(web.map(j=>[j.key,j.phase]));
+for(const id of parents){
+  const c=loadCase(library,id);
+  if(c.batch&&c.record&&c.revision&&c.taskId&&!/^(trial|lesson|simulate)-/.test(c.taskId)){
+    const phase=byKey.get(webQuestionKey(c));
+    if(phase)managed.set(id,phase);
+  }
+}
+const needsRequest=id=>!managed.has(id)&&parents.includes(id)&&!taught.has(id)&&!pending.has(id);
 function writeReview() {
   const feedback = feedbackRows(library);
   const list = cases.map(caseId=>{
@@ -30,7 +42,7 @@ function writeReview() {
     const sources={adapter:"千问专项权重",teacher:"DeepSeek",practice:"千问练习",original:"千问原作",trial:"千问经验试用"};
     const winners=c.selected.map(id=>sources[origin(id)]);
     return {caseId, product:c.product, lesson:!!c.lesson, winners,
-      pending:pending.has(caseId), request:needsRequest(caseId)?teacherRequest(library,caseId):null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
+      web:managed.get(caseId), pending:pending.has(caseId), request:needsRequest(caseId)?teacherRequest(library,caseId):null, current:c.version===version, selected:c.selected, rows:c.reviewed.map(r=>({
       id:r.id, scene:r.scene,
       source:c.lesson ? (c.lesson.origins[r.id].source==="teacher" ?
         "DeepSeek 场景 · 结构化摘录 "+c.lesson.references[c.lesson.origins[r.id].index-1] : c.lesson.origins[r.id].source==="practice"?"千问学习后新作":"千问独立候选") : sources[origin(r.id)], reason:r.reason, score:r.total, eligible:eligible(r),
@@ -48,6 +60,7 @@ for(const c of cases){
  const d=add(document.body,'details','');d.open=c.current&&(c.lesson||c.selected.length>0);
  add(d,'summary',c.product+(c.lesson?' · 联合教学':' · 独立规划')+' · '+(c.selected.length?'已选 '+c.selected.length+' 条':'未成组')+' · '+c.caseId.slice(0,8));
  if(c.winners.length){const stats=add(d,'details','');add(stats,'summary','查看入选来源');add(stats,'p',c.winners.join(' · '))}
+ if(c.web && !c.pending)add(d,'p','固定话题 · '+({ready:'等待脚本提问',waiting:'仅等原回答，不重复提交',held:'已暂停，请核对原话题',received:'已接收'}[c.web]));
  if(c.pending)add(d,'p','回答已入队，等待本机学习，无需再次提问。');
  if(c.request){
    const panel=add(d,'details','');add(panel,'summary','待教学 · 同一 DeepSeek 话题使用');
@@ -108,10 +121,11 @@ else if (cmd==="status") {
   const experience=fs.existsSync(exp)?fs.readdirSync(exp).filter(f=>f.endsWith(".json")).flatMap(f=>JSON.parse(fs.readFileSync(path.join(exp,f))).rows):[];
   const state=path.join(library,"image-training","state.json");
   const imageTraining=fs.existsSync(state)?JSON.parse(fs.readFileSync(state,"utf8")):{status:"collecting",train:0,holdout:0};
-  print({library,version,learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(needsRequest).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+  print({library,version,web:webStatus(library),learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(needsRequest).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
 } else if(cmd==="queue") {
   print(parents.filter(needsRequest).map(id=>({id,product:loadCase(library,id).product})));
 } else if(cmd==="request") {
+  if(managed.has(file))throw Error("该案例由固定话题脚本管理，请勿重复提问。");
   if(pending.has(file)) throw Error("该商品的回答已入队，等待本机学习，无需重复提问。");
   console.log(teacherRequest(library,file).prompt);
 }
