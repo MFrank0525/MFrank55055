@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { buildSelectedMainImageSellingPointText, parseMainImageCandidateText } from "./selling-point-rules.js";
+import { parseSelectedMainImageCopy, formatSelectedMainImageCopy, parseMainImageCandidateText, FIXED_AUTHENTICITY_COPY } from "./selling-point-rules.js";
 
 export const MAIN_IMAGE_PROMPT_REVISION_POLICY = "feishu-source-local-qwen-atomic-v2";
 
@@ -33,30 +33,6 @@ function combinationsOfFive(values: string[]): string[][] {
   return combinations;
 }
 
-function parseSelectedSellingPointText(value: string): {
-  headline: string;
-  subtitle: string;
-  sellingPoints: string[];
-} {
-  const parts = value.replace(/。$/, "").split("，").map((part) => part.trim()).filter(Boolean);
-  if (
-    parts.length !== 10 ||
-    !parts[0].startsWith("突出放大的有设计感的艺术字：") ||
-    !parts[1].startsWith("尺寸略小一些的有设计感的艺术字：") ||
-    parts[2] !== "官方正品" ||
-    parts[8] !== "图示产品的使用步骤" ||
-    parts[9] !== "突出产品使用部位" ||
-    new Set(parts.slice(3, 8)).size !== 5
-  ) {
-    throw new Error("Current main-image selling points do not match the immutable ten-part structure.");
-  }
-  return {
-    headline: parts[0].slice("突出放大的有设计感的艺术字：".length),
-    subtitle: parts[1].slice("尺寸略小一些的有设计感的艺术字：".length),
-    sellingPoints: parts.slice(3, 8)
-  };
-}
-
 export function selectNextFeishuMainImageSellingPointText(input: {
   headlineCandidateText: string;
   subtitleCandidateText: string;
@@ -66,8 +42,8 @@ export function selectNextFeishuMainImageSellingPointText(input: {
 }): string {
   const headlines = parseMainImageCandidateText(input.headlineCandidateText);
   const subtitles = parseMainImageCandidateText(input.subtitleCandidateText);
-  const sellingPoints = parseMainImageCandidateText(input.sellingPointCandidateText).filter((value) => value !== "官方正品");
-  const current = parseSelectedSellingPointText(input.currentSellingPointText);
+  const sellingPoints = parseMainImageCandidateText(input.sellingPointCandidateText).filter((value) => value !== FIXED_AUTHENTICITY_COPY);
+  const current = parseSelectedMainImageCopy(input.currentSellingPointText);
   const used = new Set([
     input.currentSellingPointText.trim(),
     ...(input.previouslyUsedSellingPointTexts || []).map((value) => value.trim())
@@ -77,12 +53,7 @@ export function selectNextFeishuMainImageSellingPointText(input: {
   for (const headline of headlines) {
     for (const subtitle of subtitles) {
       for (const selectedSellingPoints of sellingPointCombinations) {
-        const text = buildSelectedMainImageSellingPointText({
-          headlineCandidateText: headline,
-          subtitleCandidateText: subtitle,
-          sellingPointCandidateText: selectedSellingPoints.join("，"),
-          randomInt: () => 0
-        });
+        const text = formatSelectedMainImageCopy({headline,subtitle,sellingPoints:selectedSellingPoints});
         if (used.has(text)) continue;
         candidates.push({
           text,

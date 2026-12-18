@@ -1,3 +1,4 @@
+import { parseSelectedMainImageCopy } from "./selling-point-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeFileName } from "../utils/path-names.js";
@@ -38,6 +39,7 @@ import {
   paidImageProductLedgerDir,
   readPaidImageSlotRecord,
   sha256File,
+  sha256Text,
   summarizePaidImageProductLedger
 } from "./paid-image-submission-ledger.js";
 import { reconcileStrictProviderLogOutcome } from "./paid-image-provider-log-reconciliation-action.js";
@@ -572,6 +574,11 @@ export async function generateMainImageAssets(options: {
     submitId?: string;
     imageIndex: number;
   }> = [];
+  if (options.enforceVisualQuality && (options.scenePrompts?.length !== promptCount ||
+      options.scenePrompts.some(prompt => !prompt.trim()))) {
+    throw new Error(`Main-image scene adherence gate requires exactly ${promptCount} local-Qwen scene prompts.`);
+  }
+  const approved = options.enforceVisualQuality ? parseSelectedMainImageCopy(options.sellingPointText) : undefined;
   // Validate every Word source and compose the entire set before the first paid submission.
   const promptIndexes = Array.from({ length: promptCount }, (_, index) => index);
   const rounds = promptIndexes.map((promptIndex) => {
@@ -901,7 +908,7 @@ export async function generateMainImageAssets(options: {
     throw roundFailure;
   }
   stagedFiles.sort((left, right) => left.imageIndex - right.imageIndex);
-  if (options.enforceVisualQuality) {
+  if (options.enforceVisualQuality && approved && options.scenePrompts) {
     const qualityImageFiles = stagedFiles.map((item) => {
       if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
         throw new Error(`Main-image visual quality gate is missing raw image ${item.imageIndex}.`);
@@ -928,9 +935,6 @@ export async function generateMainImageAssets(options: {
         `Main-image visual quality audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-    if (!options.scenePrompts || options.scenePrompts.length !== promptCount) {
-      throw new Error(`Main-image scene adherence gate requires exactly ${promptCount} local-Qwen scene prompts.`);
-    }
     const sceneAuditImages = stagedFiles.map((item) => {
       if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
         throw new Error(`Main-image scene adherence audit is missing final raw image ${item.imageIndex}.`);
@@ -950,12 +954,14 @@ export async function generateMainImageAssets(options: {
     try {
       sceneReport = await inspectMainImageSceneAdherence({
         images: sceneAuditImages,
+        approved,sourceImagePath:options.sourceImagePath,
         reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
         onProgress: options.onProgress
       });
       const rejectedImages = sceneReport.items
         .filter((item) => !isMainImageSceneAdherenceAccepted(item))
         .map((item) => item.imageIndex);
+      rejectedImages.push(...(sceneReport.failures||[]).map(f=>f.imageIndex));
       options.onProgress?.(
         sceneReport.ok
           ? `Local vision scene adherence audit recorded: ${sceneReport.items.length} images; model=${sceneReport.model}.`
@@ -972,11 +978,17 @@ export async function generateMainImageAssets(options: {
           batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
           taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
           prompts: options.scenePrompts, qualityReport
-        }, stagedFiles.map(item => ({
-          slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
-          prompt: rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % 4 + 1],
-          imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
-        })), sceneReport);
+        }, stagedFiles.map(item => {
+          const prompt = rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % options.mainImageExpectedCount + 1];
+          const paid = readPaidImageSlotRecord({ productDir, slot: item.imageIndex });
+          if (paid?.state !== "completed" || paid.promptDigest !== sha256Text(prompt)) {
+            throw new Error(`Slot ${item.imageIndex} lacks a completed payment record for this exact prompt. Skipping mixed-revision feedback.`);
+          }
+          return {
+            slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
+            prompt, imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
+          };
+        }), sceneReport);
         options.onProgress?.("Local scene feedback image set: " + set);
       } catch (error) {
         options.onProgress?.("Scene feedback unavailable: " + String(error));

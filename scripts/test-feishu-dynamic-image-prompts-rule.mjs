@@ -10,6 +10,10 @@ import { readSimpleWordDocument } from "../dist/src/autolist/docx-lite.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-dynamic-image-prompts-"));
 const approvedSource = "突出放大的有设计感的艺术字：唇部干燥护理，尺寸略小一些的有设计感的艺术字：日常清爽润护，官方正品，聚乙二醇成分，保湿润护，清透凝胶，便携管装，日常可用，图示产品的使用步骤，突出产品使用部位。";
+assert.throws(() => buildImageEditPromptFromWord({
+  paragraphs: [approvedSource.replace("便携管装，日常可用，", ""), "地点类别：home-care。"],
+  promptWordFile: "missing-two-points.docx"
+}), /ten-part/);
 const wordFiles = writeScenePromptWordFiles({
   mainImageWorkDir: tmp,
   sellingPointText: approvedSource,
@@ -40,12 +44,12 @@ const modelPrompt = buildMainImageProductionPrompt({
   variantIndex: 0,
   hasFixedFrame: false
 });
-assert.match(modelPrompt, /固定生成契约 single-source-product-poster-v6/);
+assert.match(modelPrompt, /固定生成契约 single-source-product-poster-v7/);
 assert.match(modelPrompt, /主标题必须采用清晰可读的定制艺术字/);
 assert.match(modelPrompt, /副标题小一级，卖点再小一级/);
 assert.match(modelPrompt, /每条卖点配一个与内容直接相关/);
 assert.match(modelPrompt, /商品是唯一第一视觉焦点/);
-assert.match(modelPrompt, /人物、手部、使用部位、纯商品展示、步骤图、材质原理、配色、光线和道具都不是必选项/);
+assert.match(modelPrompt, /互动关系中明确的动作必须可见，不能仅用风景或道具代替人物动作/);
 assert.match(modelPrompt, /第一眼认出商品，第二眼读主标题/);
 assert.match(modelPrompt, /绝不缩小或遮挡商品/);
 assert.match(modelPrompt, /已审核产品文案｜随产品变化/);

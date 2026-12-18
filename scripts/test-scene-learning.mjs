@@ -99,7 +99,7 @@ try {
   assert.throws(()=>loadRanker(root,version,"../other"),/Invalid/);
 
   const slots=Array.from({length:20},(_,i)=>({slot:i+1,round:Math.floor(i/4)+1,shop:String(i+1).padStart(2,"0"),prompt:"场景",imageDigest:digest(String(i))}));
-  const qualityReport={images:slots.map(s=>({file:"f"+s.slot})),gateVersion:"main-image-visual-diversity-v1",ok:true,expectedImageCount:20,actualImageCount:20,issues:[]};
+  const qualityReport={images:slots.map(s=>({file:"f"+s.slot})),gateVersion:"main-image-visual-diversity-v2",ok:true,expectedImageCount:20,actualImageCount:20,issues:[]};
   const src={...options,revision:c.revision,prompts:plan.prompts,qualityReport};
   assert.throws(()=>recordSceneImages(root,caseId,{...src,batch:"x"},slots),/identity/);
   const set=recordSceneImages(root,caseId,src,slots);
@@ -108,7 +108,7 @@ try {
   const labImages=path.join(root,"visual");
   saveCase(labImages,c);
   const report={model:vision,gateVersion,items:slots.map(s=>({imageIndex:s.slot,scenePrompt:plan.prompts[s.round-1],
-    model:vision,productVisible:true,productDominant:true,needMatch:true,environmentMatch:true,interactionMatch:true,
+    model:vision,productMatchesReference:true,copyIssues:[],productVisible:true,productDominant:true,needMatch:true,environmentMatch:true,interactionMatch:true,
     brandFrameClear:true,brandFrameBreathingRoom:true,observedLocationConcept:c.reviewed.find(r=>r.id===c.selected[s.round-1]).scene.locationConcept}))};
   const actual=slots.map(s=>({...s,rawImageDigest:digest("raw"+s.slot)}));
   const count=()=>{const a=imageDataset(labImages,version);return a.train+a.holdout;};
@@ -123,6 +123,17 @@ try {
     {code:"near_duplicate_images",pairs:[{left:"f1",right:"f5"}]},
     {code:"round_palette_homogeneity",pairs:[{leftRound:3,rightRound:4}]}]}},actual,report);
   assert.equal(count(),1);
+  const partial={...report,items:report.items.slice(1),failures:[{imageIndex:1,issue:"timeout"}]};
+  recordSceneImages(labImages,caseId,src,actual,partial);
+  assert.equal(count(),4);
+  recordSceneImages(labImages,caseId,src,actual,{...partial,failures:[{imageIndex:2,issue:"duplicate"}]});
+  assert.equal(count(),0);
+  report.items[0].productMatchesReference=false;
+  report.items[4].copyIssues=["漏卖点"];
+  recordSceneImages(labImages,caseId,src,actual,report);
+  assert.equal(count(),3);
+  report.items[0].productMatchesReference=true;
+  report.items[4].copyIssues=[];
   report.items[0].productDominant=false;
   report.items[4].interactionMatch=false;
   recordSceneImages(labImages,caseId,src,actual,report);
@@ -134,6 +145,12 @@ try {
   await testRollout(path.join(root,"rollout"),c,src,actual,report);
   reviewCase(labImages,{caseId,id:c.selected[0],verdict:"reject",reason:"不贴合"});
   assert.equal(count(),4);
+  const cross=path.join(root,"cross-round");
+  saveCase(cross,c);
+  const repeated=actual.map((shot,i)=>i===4 ? {...shot,rawImageDigest:actual[0].rawImageDigest} : shot);
+  recordSceneImages(cross,caseId,src,repeated,report);
+  const checked=imageDataset(cross,version);
+  assert.equal(checked.train+checked.holdout,3);
   const duplicate=path.join(root,"duplicate");
   saveCase(duplicate,c);
   recordSceneImages(duplicate,caseId,src,actual.map(s=>({...s,rawImageDigest:digest("duplicate")})),report);

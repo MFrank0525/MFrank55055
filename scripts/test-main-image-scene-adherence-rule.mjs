@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { inspectMainImageSceneAdherence } from "../dist/src/autolist/main-image-scene-adherence-action.js";
+import { comparePosterCopy } from "../dist/src/autolist/main-image-scene-adherence-rules.js";
 import {
   assertMainImageSceneAdherenceReport,
   isMainImageSceneAdherenceAccepted,
@@ -60,10 +64,17 @@ assert.equal(requireLocalOllamaHost("http://localhost:11434/"), "http://localhos
 assert.throws(() => requireLocalOllamaHost("https://example.com"), /external model host rejected/);
 assert.throws(() => requireLocalOllamaHost("http://192.168.1.8:11434"), /external model host rejected/);
 
+const approved = { headline:"专属标题", subtitle:"日常润护", sellingPoints:["0.9%","保湿","便携","一支","清爽"] };
+assert.deepEqual(comparePosterCopy(approved,{...approved,headline:"专属 标题",sellingPoints:[...approved.sellingPoints].reverse()}),[]);
+for (const points of [approved.sellingPoints.slice(1),[...approved.sellingPoints,"一支"],["9%",...approved.sellingPoints.slice(1)]])
+  assert.ok(comparePosterCopy(approved,{...approved,sellingPoints:points}).length);
 const acceptedPayload = validateMainImageSceneAdherencePayload({
   needMatch: true,
   environmentMatch: true,
-  interactionMatch: false,
+  interactionMatch: true,
+  observedCopy: approved,
+  observedInteraction: "activity_trace",
+  productMatchesReference: true,
   productVisible: true,
   productDominant: true,
   brandFrameClear: true,
@@ -71,7 +82,10 @@ const acceptedPayload = validateMainImageSceneAdherencePayload({
   observedLocationConcept: "sports",
   observedScene: "户外运动防晒场景",
   reasons: ["需求和环境清楚，人物动作可以简化。"]
-});
+}, approved, "互动关系：球拍旁有打过的球。");
+assert.equal(validateMainImageSceneAdherencePayload(acceptedPayload,approved,"互动关系：人物站在沙滩上。").interactionMatch,false);
+assert.equal(validateMainImageSceneAdherencePayload({...acceptedPayload,observedInteraction:"none"},approved,"互动关系：球拍旁有打过的球。").interactionMatch,false);
+assert.equal(validateMainImageSceneAdherencePayload({...acceptedPayload,observedInteraction:"human_action"},approved,"互动关系：人物伸手压低帽檐。").interactionMatch,true);
 const acceptedItem = {
   imageIndex: 1,
   imageFile: "/tmp/image.png",
@@ -133,6 +147,43 @@ assert.throws(() => validateMainImageSceneAdherencePayload({
   observedScene: "网球场",
   reasons: ["品牌框下方标题过近。"]
 }), /brandFrameBreathingRoom/);
+
+for (const change of [{interactionMatch:false},{productMatchesReference:false},{copyIssues:["漏卖点"]}])
+  assert.equal(isMainImageSceneAdherenceAccepted({...acceptedItem,...change}),false);
+const temp = fs.mkdtempSync(path.join(os.tmpdir(),"local-vision-poster-"));
+const originalFetch = globalThis.fetch;
+try {
+  const sourceImagePath = path.join(temp,"reference");
+  const imageFile = path.join(temp,"poster");
+  const reportFile = path.join(temp,"report.json");
+  fs.writeFileSync(sourceImagePath,"ref");
+  fs.writeFileSync(imageFile,"poster");
+  let chats=0;
+  globalThis.fetch=async(url,init)=>{
+    if(url.endsWith("/api/show")) return Response.json({renderer:"qwen3-vl-instruct",parser:"qwen3-vl-instruct",capabilities:["completion","vision"]});
+    const [message]=JSON.parse(init.body).messages;
+    assert.deepEqual(message.images.map(x=>Buffer.from(x,"base64").toString()),["ref","poster"]);
+    assert.ok(!message.content.includes(approved.headline));
+    if(++chats===1) return new Response("unavailable",{status:503});
+    return Response.json({model:LOCAL_QWEN_VISION_MODEL,done:true,done_reason:"stop",
+      message:{content:JSON.stringify({...acceptedPayload,brandFrameClear:false})}});
+  };
+  const options={sourceImagePath,approved,learningRoot:temp,reportFile,concurrency:1,
+    images:[1,2].map(imageIndex=>({imageIndex,imageFile,scenePrompt:acceptedItem.scenePrompt}))};
+  const result=await inspectMainImageSceneAdherence(options);
+  assert.equal(result.ok,false);
+  assert.deepEqual(result.failures.map(f=>f.imageIndex),[1]);
+  assert.equal(result.items[0].imageIndex,2);
+  assert.equal(isMainImageSceneAdherenceAccepted(result.items[0]),true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportFile)),result);
+  globalThis.fetch=async()=>new Response("offline",{status:503});
+  const offline=await inspectMainImageSceneAdherence(options);
+  assert.equal(offline.failures.length,2);
+  assert.equal(JSON.parse(fs.readFileSync(reportFile)).items.length,0);
+} finally {
+  globalThis.fetch=originalFetch;
+  fs.rmSync(temp,{recursive:true,force:true});
+}
 
 const sceneActionSource = fs.readFileSync("src/autolist/main-image-scene-adherence-action.ts", "utf8");
 assert.match(sceneActionSource, /brandFrameBreathingRoom/);

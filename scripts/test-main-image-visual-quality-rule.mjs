@@ -44,6 +44,14 @@ for index in range(20):
             for stripe in range(0,800,100):
                 draw.rectangle((stripe,0,stripe+45,800),fill=(245,245,240))
             draw.ellipse((240,240,560,560),fill=tuple(max(0,c-35) for c in color))
+    if mode=='near' and index<4:
+        image=Image.new('RGB',(800,800),(130,130,130))
+        draw=ImageDraw.Draw(image)
+        if index>=2:
+            draw.rectangle((0,0,799,799),fill=colors[0])
+            draw.rectangle((80,130,360,700),fill=(245,245,240))
+        if index==3:
+            draw.rectangle((125,180,155,210),fill=(30,30,30))
     image.save(root/f'image-{index+1:02}.png')
 `;
 function createSet(name, mode) {
@@ -79,6 +87,13 @@ const diverseReport = await assertMainImageSetVisualQuality({
   imagesPerRound: 4
 });
 assert.equal(diverseReport.ok, true);
+const nearFiles = createSet("near","near").map(file=>fs.realpathSync(file));
+const near = await inspectMainImageSetVisualQuality({
+  imageFiles:nearFiles, reportFile:path.join(tempDir,"near.json"),expectedImageCount:20,imagesPerRound:4
+});
+const pairs=near.issues.find(i=>i.code==="near_duplicate_images").pairs;
+assert.ok(pairs.some(p=>p.left===nearFiles[0] && p.right===nearFiles[1]));
+assert.ok(pairs.some(p=>p.left===nearFiles[2] && p.right===nearFiles[3] && p.distance>0),JSON.stringify(pairs));
 const invalid=path.join(tempDir,"invalid.png");
 fs.writeFileSync(invalid,"invalid");
 await assert.rejects(()=>inspectMainImageSetVisualQuality({
@@ -144,9 +159,9 @@ const productionPrompt = buildMainImageProductionPrompt({
   frameContract: "固定图框安全区"
 });
 assert.match(productionPrompt, /两段产品变量/);
-assert.match(productionPrompt, /固定生成契约 single-source-product-poster-v6/);
+assert.match(productionPrompt, /固定生成契约 single-source-product-poster-v7/);
 assert.match(productionPrompt, /商品是唯一第一视觉焦点/);
-assert.match(productionPrompt, /人物、手部、使用部位、纯商品展示、步骤图、材质原理、配色、光线和道具都不是必选项/);
+assert.match(productionPrompt, /互动关系中明确的动作必须可见，不能仅用风景或道具代替人物动作/);
 assert.match(productionPrompt, /绝不缩小或遮挡商品/);
 assert.match(productionPrompt, /强制画幅约束/);
 assert.match(productionPrompt, /单张完整海报/);

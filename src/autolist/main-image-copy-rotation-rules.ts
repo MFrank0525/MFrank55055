@@ -1,11 +1,7 @@
 import crypto from "node:crypto";
-import { parseMainImageCandidateText } from "./selling-point-rules.js";
+import { parseMainImageCandidateText, parseSelectedMainImageCopy, formatSelectedMainImageCopy, FIXED_AUTHENTICITY_COPY, type ParsedMainImageCopy } from "./selling-point-rules.js";
 
-const HEADLINE_PREFIX = "突出放大的有设计感的艺术字：";
-const SUBTITLE_PREFIX = "尺寸略小一些的有设计感的艺术字：";
-const FIXED_AUTHENTICITY_COPY = "官方正品";
-const FIXED_USAGE_COPY = "图示产品的使用步骤";
-const FIXED_BODY_COPY = "突出产品使用部位";
+export { formatSelectedMainImageCopy, parseSelectedMainImageCopy, type ParsedMainImageCopy };
 
 export interface MainImageCopyCandidateInput {
   headlineCandidateText: string;
@@ -26,12 +22,6 @@ export interface RotatingMainImageCopySelection {
   sellingPointText: string;
   cycle: number;
   combinationCount: number;
-}
-
-export interface ParsedMainImageCopy {
-  headline: string;
-  subtitle: string;
-  sellingPoints: string[];
 }
 
 function digest(value: string): string {
@@ -71,38 +61,6 @@ function combinationsOfFive(values: string[]): string[][] {
   };
   visit(0, []);
   return output;
-}
-
-export function formatSelectedMainImageCopy(input: ParsedMainImageCopy): string {
-  return [
-    `${HEADLINE_PREFIX}${input.headline}`,
-    `${SUBTITLE_PREFIX}${input.subtitle}`,
-    FIXED_AUTHENTICITY_COPY,
-    ...input.sellingPoints,
-    FIXED_USAGE_COPY,
-    `${FIXED_BODY_COPY}。`
-  ].join("，");
-}
-
-export function parseSelectedMainImageCopy(value: string): ParsedMainImageCopy {
-  const parts = value.trim().replace(/。$/, "").split("，").map((part) => part.trim()).filter(Boolean);
-  if (
-    parts.length !== 10 ||
-    !parts[0].startsWith(HEADLINE_PREFIX) ||
-    !parts[1].startsWith(SUBTITLE_PREFIX) ||
-    parts[2] !== FIXED_AUTHENTICITY_COPY ||
-    parts[8] !== FIXED_USAGE_COPY ||
-    parts[9] !== FIXED_BODY_COPY ||
-    new Set(parts.slice(3, 8)).size !== 5 ||
-    parts.slice(3, 8).includes(FIXED_AUTHENTICITY_COPY)
-  ) {
-    throw new Error("Main-image copy does not match the immutable ten-part structure.");
-  }
-  return {
-    headline: parts[0].slice(HEADLINE_PREFIX.length),
-    subtitle: parts[1].slice(SUBTITLE_PREFIX.length),
-    sellingPoints: parts.slice(3, 8)
-  };
 }
 
 export function buildMainImageCopyCandidateDigest(input: MainImageCopyCandidateInput): string {

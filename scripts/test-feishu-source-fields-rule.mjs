@@ -4,6 +4,10 @@ import { normalizeFeishuProductRecord, validateFeishuProductRecord } from "../di
 import { parseMainImageCandidateText } from "../dist/src/autolist/selling-point-rules.js";
 
 assert.deepEqual(
+  parseMainImageCandidateText("0.9%浓度，1.5ml/支，3、2.5克"),
+  ["0.9%浓度","1.5ml/支","2.5克"]
+);
+assert.deepEqual(
   parseMainImageCandidateText("200ml大容量，60g/支，30片装"),
   ["200ml大容量", "60g/支", "30片装"],
   "Numeric product specifications must never be stripped as list ordinals"

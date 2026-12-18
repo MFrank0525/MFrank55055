@@ -3,13 +3,13 @@ import {
   type SceneLocationConcept
 } from "./scene-location-rules.js";
 
-export const MAIN_IMAGE_VISUAL_DIRECTION_VERSION = "need-matched-scene-first-shot-light-copy-v7";
+export const MAIN_IMAGE_VISUAL_DIRECTION_VERSION = "need-matched-scene-first-shot-light-copy-v8";
 
 // Each call is independent. Describe one photograph without referring to unseen alternatives.
 const SHOTS = [
   "情境代入：平视中景，商品偏左，右后方保留辨认活动节点的关键线索，沿现场动线引向包装。",
-  "选择理由：斜侧近景，商品偏右，正面朝镜头。左侧以一处虚实过渡承接重点卖点，背景只留地点轮廓。",
-  "商品识别：中央产品英雄构图，略低视点，利用环境明暗交界勾出包装轮廓，背后留整块安静负空间。",
+  "选择理由：斜侧近景，商品偏右，正面朝镜头。左侧用场景中正在发生的一个动作细节呼应重点卖点，弱化其余背景。",
+  "商品识别：中央产品英雄构图，略低视点，利用环境明暗交界勾出包装轮廓，背后留整块安静负空间，侧后方保留能辨认当前活动的小细节。",
   "生活细节：轻俯视近景，完整商品在下方偏心位置，现场材质与斜向阴影形成纵深，保留一处真实活动细节。"
 ] as const;
 

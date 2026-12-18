@@ -1,3 +1,4 @@
+import type { ParsedMainImageCopy } from "./selling-point-rules.js";
 import {
   SCENE_LOCATION_CONCEPTS,
   isSceneLocationConcept,
@@ -6,7 +7,7 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_VISION_MODEL = "qwen3-vl:8b-instruct";
-export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-instruct-product-focus-audit-v7";
+export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-reference-copy-audit-v8";
 
 export interface MainImageSceneAdherenceItem {
   imageIndex: number;
@@ -16,6 +17,11 @@ export interface MainImageSceneAdherenceItem {
   needMatch: boolean;
   environmentMatch: boolean;
   interactionMatch: boolean;
+  observedInteraction: "human_action" | "activity_trace" | "none";
+  productMatchesReference: boolean;
+  observedCopy: ParsedMainImageCopy;
+  copyIssues: string[];
+  independentOcrLines?: string[];
   productVisible: boolean;
   productDominant: boolean;
   brandFrameClear: boolean;
@@ -30,9 +36,26 @@ export interface MainImageSceneAdherenceReport {
   gateVersion: string;
   model: string;
   items: MainImageSceneAdherenceItem[];
+  failures?: Array<{imageIndex:number;issue:string}>;
 }
 
-export function validateMainImageSceneAdherencePayload(value: unknown): Omit<MainImageSceneAdherenceItem, "imageIndex" | "imageFile" | "scenePrompt" | "model"> {
+// Read the poster independently. Never show approved wording to the transcriber.
+export function comparePosterCopy(expected:ParsedMainImageCopy, observed:ParsedMainImageCopy):string[]{
+  const normalize = (s: string) => s.normalize("NFKC").replace(/\s+/g, "");
+  const issues:string[]=[];
+  if(normalize(expected.headline)!==normalize(observed.headline))issues.push("主标题待核实");
+  if(normalize(expected.subtitle)!==normalize(observed.subtitle))issues.push("副标题待核实");
+  const actual=observed.sellingPoints.map(normalize);
+  for(const point of expected.sellingPoints){
+    const index=actual.indexOf(normalize(point));
+    if(index<0)issues.push("未核实卖点："+point);
+    else actual.splice(index,1);
+  }
+  if(actual.length)issues.push("疑似多出或重复的文案："+actual.join("；"));
+  return issues;
+}
+
+export function validateMainImageSceneAdherencePayload(value: unknown, approved: ParsedMainImageCopy, scenePrompt: string): Omit<MainImageSceneAdherenceItem, "imageIndex" | "imageFile" | "scenePrompt" | "model"> {
   const item = value as Record<string, unknown> | null;
   if (!item) throw new Error("Local vision scene audit returned no JSON object.");
   for (const field of ["needMatch", "environmentMatch", "interactionMatch", "productVisible", "productDominant", "brandFrameClear", "brandFrameBreathingRoom"] as const) {
@@ -45,6 +68,19 @@ export function validateMainImageSceneAdherencePayload(value: unknown): Omit<Mai
       `Local vision scene audit field observedLocationConcept must be one of ${SCENE_LOCATION_CONCEPTS.join(",")}.`
     );
   }
+  const observedInteraction = item.observedInteraction;
+  if (observedInteraction !== "human_action" && observedInteraction !== "activity_trace" && observedInteraction !== "none") {
+    throw new Error("Missing observed activity evidence.");
+  }
+  const interaction = scenePrompt.match(/互动关系：([^。\n]+)/u)?.[1] ?? "";
+  const requiresAction = !/可选|可不出现|无需人物|无人|不出现人物/u.test(interaction) &&
+    /^(?:人物|用户|行人|男子|女子|顾客|乘客|驾驶员|运动者)|抬手|伸手|双手|手指|压低帽檐|拉下遮阳板|抬头|转头|搓手/u.test(interaction);
+  const missingAction = observedInteraction === "none" || (requiresAction && observedInteraction !== "human_action");
+  if(typeof item.productMatchesReference!=="boolean")throw Error("Missing reference comparison.");
+  const observedCopy=item.observedCopy as ParsedMainImageCopy;
+  if(typeof observedCopy?.headline!=="string" || typeof observedCopy.subtitle!=="string" ||
+     !Array.isArray(observedCopy.sellingPoints) || !observedCopy.sellingPoints.every(p=>typeof p==="string"))
+    throw Error("Invalid poster transcript.");
   const observedScene = String(item.observedScene || "").trim();
   const reasons = Array.isArray(item.reasons) ? item.reasons.map((entry) => String(entry).trim()).filter(Boolean) : [];
   if (!observedScene || reasons.length === 0) {
@@ -53,14 +89,18 @@ export function validateMainImageSceneAdherencePayload(value: unknown): Omit<Mai
   return {
     needMatch: item.needMatch as boolean,
     environmentMatch: item.environmentMatch as boolean,
-    interactionMatch: item.interactionMatch as boolean,
+    interactionMatch: item.interactionMatch === true && !missingAction,
+    observedInteraction,
+    productMatchesReference:item.productMatchesReference,
+    observedCopy,
+    copyIssues:comparePosterCopy(approved,observedCopy),
     productVisible: item.productVisible as boolean,
     productDominant: item.productDominant as boolean,
     brandFrameClear: item.brandFrameClear as boolean,
     brandFrameBreathingRoom: item.brandFrameBreathingRoom as boolean,
     observedLocationConcept: item.observedLocationConcept,
     observedScene,
-    reasons
+    reasons: missingAction ? [...reasons, "未核实目标活动或必要的人物动作"] : reasons
   };
 }
 
@@ -71,6 +111,9 @@ export function isMainImageSceneAdherenceAccepted(item: MainImageSceneAdherenceI
   );
   return item.needMatch
     && item.environmentMatch
+    && item.interactionMatch
+    && item.productMatchesReference
+    && Array.isArray(item.copyIssues) && item.copyIssues.length === 0
     && item.productDominant
     && item.productVisible
     && item.brandFrameClear
@@ -82,6 +125,8 @@ export function assertMainImageSceneAdherenceReport(report: MainImageSceneAdhere
   if (report.gateVersion !== MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION || report.model !== LOCAL_QWEN_VISION_MODEL) {
     throw new Error("main_image_scene_adherence_rejected: local vision report version or model mismatch.");
   }
+  if (!report.items.length || report.failures?.length || new Set(report.items.map(i=>i.imageIndex)).size!==report.items.length)
+    throw Error("main_image_scene_adherence_rejected: incomplete or duplicate evidence.");
   const targetConceptOwners = new Map<SceneLocationConcept, string>();
   for (const item of report.items) {
     const targetConcept = requireSingleSceneLocationConcept(

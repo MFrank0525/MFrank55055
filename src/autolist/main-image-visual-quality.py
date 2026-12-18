@@ -6,10 +6,10 @@ import json
 import math
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 
-GATE_VERSION = "main-image-visual-diversity-v1"
+GATE_VERSION = "main-image-visual-diversity-v2"
 
 
 def cosine(left: list[float], right: list[float]) -> float:
@@ -66,6 +66,7 @@ def inspect_image(path: Path) -> dict:
         "hueHistogram": hue_histogram,
         "dhash": f"{dhash:016x}",
         "_dhashValue": dhash,
+        "_sample": sample,
     }
 
 
@@ -105,11 +106,19 @@ def main() -> int:
         for right in images[index + 1:]:
             distance = hamming(left["_dhashValue"], right["_dhashValue"])
             color_similarity = cosine(left["hueHistogram"], right["hueHistogram"])
-            if distance == 0 and color_similarity >= 0.995:
+            if distance > 4:
+                continue
+            delta = ImageChops.difference(left["_sample"], right["_sample"])
+            mean_error = sum(ImageStat.Stat(delta).mean) / (3 * 255)
+            neutral = max(left["saturatedRatio"], right["saturatedRatio"]) < 0.01
+            if (distance == 0 and color_similarity >= 0.995) or mean_error <= 0.01 or (
+                mean_error <= 0.035 and (neutral or color_similarity >= 0.98)
+            ):
                 duplicate_pairs.append({
                     "left": left["file"],
                     "right": right["file"],
                     "distance": distance,
+                    "meanRgbError": mean_error,
                     "colorSimilarity": color_similarity,
                 })
     if duplicate_pairs:

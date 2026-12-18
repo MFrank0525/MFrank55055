@@ -23,7 +23,9 @@ export function recordSceneImages(root: string, caseId: string,
     throw new Error("Scene feedback identity mismatch");
   }
   const diversity=diversityBySlot(source.qualityReport,slots.length);
-  const complete=report?.items.length===slots.length && new Set(report.items.map(r=>r.imageIndex)).size===slots.length;
+  const indices = [...(report?.items || []), ...(report?.failures || [])].map(r => r.imageIndex);
+  const covered = new Set(indices);
+  const complete = indices.length === slots.length && slots.every(s => covered.has(s.slot));
   const records = slots.map((s, i) => {
     const id = c.selected[s.round-1];
     if (s.slot !== i+1 || s.round !== Math.floor(i/4)+1 || !id || !s.shop || !s.prompt ||
@@ -34,6 +36,12 @@ export function recordSceneImages(root: string, caseId: string,
     return { ...s, id, audit: audit ? {
       verified,diverse:diversity[i],interactionMatch:audit.interactionMatch,brandFrameClear:audit.brandFrameClear,
       brandFrameBreathingRoom:audit.brandFrameBreathingRoom,
+      observedInteraction: audit.observedInteraction,
+      productMatchesReference: audit.productMatchesReference,
+      copyMatch: Array.isArray(audit.copyIssues) && audit.copyIssues.length === 0,
+      copyIssues: audit.copyIssues,
+      observedCopy: audit.observedCopy,
+      independentOcrLines: audit.independentOcrLines,
       productDominant: audit.productDominant, productVisible: audit.productVisible,
       needMatch: audit.needMatch, environmentMatch: audit.environmentMatch,
       location: audit.observedLocationConcept, reasons: audit.reasons

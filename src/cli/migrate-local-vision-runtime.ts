@@ -1,3 +1,4 @@
+import { parseSelectedMainImageCopy } from "../autolist/selling-point-rules.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +16,8 @@ import { atomicWriteJson } from "../utils/atomic-file.js";
 
 interface RuntimeTask {
   taskId?: string;
+  sourceImagePath?:string;
+  sellingPointArtifact?:{sellingPointText?:string};
   status?: string;
   notes?: string[];
   error?: { step?: string; message?: string };
@@ -128,13 +131,15 @@ async function main(): Promise<void> {
   const reportFile = path.join(taskDir, "main-image-scene-adherence-report.json");
   const report = await assertMainImageSceneAdherence({
     images,
+    sourceImagePath:task.sourceImagePath||"",
+    approved:parseSelectedMainImageCopy(task.sellingPointArtifact?.sellingPointText||""),
     reportFile,
     concurrency: 2,
     onProgress: (message) => console.log(message)
   });
   const migratedAt = new Date().toISOString();
   const previousBusinessRuleFingerprint = state.businessRuleFingerprint || "";
-  const migrationNote = `Local vision runtime migrated after v6 revalidation: ${report.items.length}/20 passed; model=${report.model}.`;
+  const migrationNote = `Local vision runtime migrated after ${report.gateVersion} revalidation: ${report.items.length}/20 passed; model=${report.model}.`;
   const migrateFile = (value: RuntimeFile): RuntimeFile => ({
     ...value,
     businessRuleFingerprint: currentBusinessRuleFingerprint,

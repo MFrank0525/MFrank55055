@@ -602,6 +602,7 @@ async function executeTaskChain(
           });
           fs.writeFileSync(current.sellingPointArtifact!.rawFile, `${nextSellingPointText}\n`, "utf8");
           const nextScenePlanArtifact = await generatePosterScenesWithLocalQwen({
+            webTeaching: !simulateOnly,
             batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
             runtimeDir,
             taskId: current.taskId,

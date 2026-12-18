@@ -2015,7 +2015,7 @@ assert.equal(
 );
 const revisedPolicyPromptFile = path.join(unsafeRestartRoot, "prompt-feishu-revision.docx");
 writeSimpleWordDocument(revisedPolicyPromptFile, [
-  "突出放大的有设计感的艺术字：新主标题，尺寸略小一些的有设计感的艺术字：新副标题，官方正品，新卖点一，新卖点二，新卖点三，图示产品的使用步骤，突出产品使用部位。",
+  "突出放大的有设计感的艺术字：新主标题，尺寸略小一些的有设计感的艺术字：新副标题，官方正品，新卖点一，新卖点二，新卖点三，新卖点四，新卖点五，图示产品的使用步骤，突出产品使用部位。",
   "地点类别：office。与新产品卖点绑定的新本地千问提示词，明亮电商场景，产品主体放大"
 ]);
 let policyRestartSubmitCalls = 0;

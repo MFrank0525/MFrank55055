@@ -13,7 +13,7 @@ import type { SceneSlot } from "./scene-feedback-action.js";
 type Evidence=SceneSlot & {id:string; audit:null|{
   verified:boolean;diverse:boolean|null;productVisible:boolean;productDominant:boolean;brandFrameClear:boolean;
   brandFrameBreathingRoom:boolean;needMatch:boolean;environmentMatch:boolean;
-  interactionMatch:boolean;location:string;
+  interactionMatch:boolean;location:string;productMatchesReference:boolean;copyMatch:boolean;
 }};
 const hash=/^[a-f0-9]{64}$/;
 export const trainingMinimum={train:20,holdout:5,trainProducts:4,holdoutProducts:1};
@@ -54,10 +54,12 @@ export function imageDataset(root:string,version:string){
         const passes=shots.map((s,j)=>{
           const a=s.audit;
           return s.slot===4*i+j+1&&s.id===id&&s.round===i+1&&hash.test(s.rawImageDigest||"")&&hash.test(s.imageDigest)&&
-            a?.verified===true&&a.diverse===true&&a.productVisible&&a.productDominant&&a.needMatch&&a.environmentMatch&&a.interactionMatch&&
+            a?.verified===true&&a.diverse===true&&a.productMatchesReference===true&&a.copyMatch===true&&
+            a.productVisible&&a.productDominant&&a.needMatch&&a.environmentMatch&&a.interactionMatch&&
             a.brandFrameClear&&a.brandFrameBreathingRoom&&a.location===scene.locationConcept;
         });
-        const unique=new Set(shots.map(s=>s.rawImageDigest)).size===4&&new Set(shots.map(s=>s.imageDigest)).size===4;
+        const unique = shots.every(s => records.filter(r =>
+          r.rawImageDigest === s.rawImageDigest || r.imageDigest === s.imageDigest).length === 1);
         const source=c.challengers?.[id];
         if(source?.source==="adapter"&&hash.test(source.caseId)){
           const adapter=source.caseId;
@@ -66,7 +68,8 @@ export function imageDataset(root:string,version:string){
           h.rejected ||= verdict==="reject";
           if(lost)h.losses.add(product);
           if(won&&unique&&passes.every(Boolean))h.wins.add(product);
-          if(unique&&shots.every(s=>s.audit?.verified&&typeof s.audit.diverse==="boolean")){
+          if(unique&&shots.every(s=>s.audit?.verified&&typeof s.audit.diverse==="boolean"&&
+              typeof s.audit.productMatchesReference==="boolean"&&typeof s.audit.copyMatch==="boolean")){
             for(const [j,s] of shots.entries()){
               if(!s.rawImageDigest)continue;
               h.shots.set(s.rawImageDigest,h.shots.get(s.rawImageDigest)!==false&&!!passes[j]);

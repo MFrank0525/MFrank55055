@@ -8,7 +8,7 @@ import { getPythonCommand, sanitizePythonRuntimeEnv } from "../utils/platform.js
 const execFileAsync = promisify(execFile);
 const QUALITY_SCRIPT = path.join(process.cwd(), "src", "autolist", "main-image-visual-quality.py");
 
-export const MAIN_IMAGE_VISUAL_QUALITY_GATE_VERSION = "main-image-visual-diversity-v1";
+export const MAIN_IMAGE_VISUAL_QUALITY_GATE_VERSION = "main-image-visual-diversity-v2";
 
 export interface MainImageVisualQualityReport {
   ok: boolean;
