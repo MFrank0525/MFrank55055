@@ -1,3 +1,5 @@
+import { POSTER_RUBRIC, weights } from "./poster-score-rules.js";
+import { COPY_REVIEW_MODEL } from "./local-vision-ollama-contract.js";
 import crypto from "node:crypto";
 import { getProductCategoryPlan, type ProductCategory } from "./product-category.js";
 import { getShopSpecs } from "./shop-rules.js";
@@ -62,6 +64,7 @@ export function buildAutoListingBusinessRuleFingerprint(): string {
     mainImageVisualQualityGateVersion: MAIN_IMAGE_VISUAL_QUALITY_GATE_VERSION,
     mainImageSceneAdherence: {
       gateVersion: MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION,
+      rubric: POSTER_RUBRIC, weights, copyReviewer: COPY_REVIEW_MODEL,
       model: LOCAL_QWEN_VISION_MODEL
     }
   };

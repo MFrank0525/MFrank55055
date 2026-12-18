@@ -3,6 +3,7 @@ import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {LOCAL_QWEN_SCENE_MODEL,LOCAL_QWEN_SCENE_PLANNER_VERSION as version} from "../dist/src/autolist/qwen-scene-planner.js";
 import {LOCAL_QWEN_VISION_MODEL} from "../dist/src/autolist/main-image-scene-adherence-rules.js";
+import {COPY_REVIEW_MODEL,assertLocalVisionModelAvailable} from "../dist/src/autolist/local-vision-ollama-contract.js";
 import {requireLocalOllamaHost} from "../dist/src/autolist/local-ollama-rules.js";
 import {trainingGap} from "../dist/src/autolist/scene-image-training.js";
 import {readRelease,reviewStamp} from "../dist/src/autolist/scene-release.js";
@@ -18,7 +19,7 @@ export function learningStatus(root){
   const pending=fs.existsSync(path.join(root,"images"))&&(!current||current.version!==version||
     state?.stamp!==inputStamp(root)||current.key!==state.key);
   const counts=current?.version===version?current:{};
-  return {paused,pending,worker:read(path.join(root,"worker.json")),sets:counts.sets??0,
+  return {paused,pending,rejected:counts.rejected,worker:read(path.join(root,"worker.json")),sets:counts.sets??0,
     trainingStatus:state?.status??"collecting",invalidSets:counts.failures?.length??0,
     train:counts.train??0,holdout:counts.holdout??0,trainProducts:counts.trainProducts??0,holdoutProducts:counts.holdoutProducts??0,
     neededForNextRun:trainingGap(counts,state?.lastCount),active:release.active??null,trial:release.trial??null,
@@ -40,7 +41,12 @@ export async function preflight(root){
   });
   const planner=models.find(m=>m.name===LOCAL_QWEN_SCENE_MODEL);
   checks.planner=!!planner;
-  checks.vision=models.some(m=>m.name===LOCAL_QWEN_VISION_MODEL);
+  for (const [name,model] of [["vision",LOCAL_QWEN_VISION_MODEL],["copyReviewer",COPY_REVIEW_MODEL]]) {
+    await check(name,async()=>{
+      await assertLocalVisionModelAvailable({host:requireLocalOllamaHost(process.env.OLLAMA_HOST),model,signal:AbortSignal.timeout(10000)});
+      return true;
+    });
+  }
   await check("snapshotAndMlx",()=>{
     const result=execFileSync(path.join(root,"../venv/bin/python"),["scripts/scene-lora.py","--check"],{encoding:"utf8",timeout:45000});
     return JSON.parse(result).layers>0;

@@ -1,3 +1,4 @@
+import { sha256File } from "./paid-image-submission-ledger.js";
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDecodedImageFile } from "../utils/image-integrity.js";
@@ -871,6 +872,13 @@ async function executeTaskChain(
             markProgress();
           }
         });
+        if (repaired.artifact.sceneImageSet) {
+          for (const image of repaired.artifact.generatedFiles) {
+            // Hash the actual post-repair file. Missing or changed bytes must not get market credit.
+            try { image.publishImageDigest = sha256File(image.imageFile); }
+            catch { delete image.publishImageDigest; }
+          }
+        }
         current = {
           ...current,
           mainImageArtifact: repaired.artifact,

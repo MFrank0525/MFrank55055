@@ -5,6 +5,7 @@
   "description": "抖音店铺自动上架工具：飞书审核文案 → 本地千问场景规划 → 中转站图片生成 → 飞书标题关键词组合 → 浏览器发布",
   "type": "module",
   "scripts": {
+    "scene:benchmark": "npm run build && node scripts/poster-benchmark.mjs",
     "scene:web": "node scripts/scene-web.mjs",
     "scene:trial": "npm run build && node scripts/scene-trial.mjs",
     "scene:learning": "npm run build && node scripts/scene-learning.mjs",

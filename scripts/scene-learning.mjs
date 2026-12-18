@@ -102,7 +102,7 @@ import {overview,importCompass,compareCovers,outcomes} from "../dist/src/autolis
 import {readRelease} from "../dist/src/autolist/scene-release.js";
 import {learningStatus,preflight} from "./scene-readiness.mjs";
 
-import {dashboard} from "./scene-dashboard.mjs";
+import {attributionReport,attributionState} from "./scene-attribution.mjs";
 if(cmd==="check"){
   const report=await preflight(library);
   print(report);
@@ -110,8 +110,9 @@ if(cmd==="check"){
 }
 else if(cmd==="compass"){
   const s=importCompass(library,file,JSON.parse(fs.readFileSync(process.argv[4],"utf8")));
-  print({...s,report:dashboard(library,s.key)});
+  print({...s,attribution:attributionReport(library,s.key)});
 }
+else if(cmd==="attribution")print(attributionReport(library,file));
 else if(cmd==="compare-covers")print(compareCovers(library,JSON.parse(fs.readFileSync(file,"utf8"))));
 else if (cmd==="status") {
   const {rows,pairs,examples}=trainingData(library,version);
@@ -121,7 +122,7 @@ else if (cmd==="status") {
   const experience=fs.existsSync(exp)?fs.readdirSync(exp).filter(f=>f.endsWith(".json")).flatMap(f=>JSON.parse(fs.readFileSync(path.join(exp,f))).rows):[];
   const state=path.join(library,"image-training","state.json");
   const imageTraining=fs.existsSync(state)?JSON.parse(fs.readFileSync(state,"utf8")):{status:"collecting",train:0,holdout:0};
-  print({library,version,web:webStatus(library),learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(needsRequest).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
+  print({library,version,attribution:attributionState(library),web:webStatus(library),learning:learningStatus(library),reviewFailures:reviews.filter(s=>s==="failed").length,compass:overview(library),attributed:outcomes(library).size,release:readRelease(library),imageTraining,reviewedTwice,experience:experience.length,retired:experience.filter(r=>r.streak>=2).length,worker:queueCounts(library),cases:cases.length,lessons:taught.size,pending:parents.filter(needsRequest).length,reviewed:rows.length,preferencePairs:pairs.length,approvedSets:examples.length});
 } else if(cmd==="queue") {
   print(parents.filter(needsRequest).map(id=>({id,product:loadCase(library,id).product})));
 } else if(cmd==="request") {

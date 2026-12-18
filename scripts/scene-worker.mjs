@@ -50,6 +50,12 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   } catch {
     console.warn("DeepSeek teacher unavailable. Local learning continues.");
   }
+  try {
+    const {drainCompass}=await import("./scene-attribution.mjs");
+    if(drainCompass(library)==="needs-review")console.warn("Review the local Compass inbox receipt");
+  } catch(error) {
+    console.warn("Compass evidence unavailable", String(error).slice(0,180));
+  }
   await tick(library);
   const outdated=Math.max(...["cases","feedback","pending","web-teacher/questions"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
   if(outdated&&!modelBusy(library))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});

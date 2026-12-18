@@ -18,7 +18,9 @@ import {
   shouldApplyDefaultMainImageFrame
 } from "./main-image-frame-rules.js";
 import { buildMainImageProductionPrompt } from "./main-image-visual-direction-rules.js";
-import { inspectMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
+import { scorePoster, weights, POSTER_RUBRIC } from "./poster-score-rules.js";
+import { atomicWriteJson } from "../utils/atomic-file.js";
+import { diversityBySlot, inspectMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
 import { isMainImageSceneAdherenceAccepted } from "./main-image-scene-adherence-rules.js";
 import { inspectMainImageSceneAdherence } from "./main-image-scene-adherence-action.js";
 import { ensureSquareMainImageFile } from "./main-image-square-action.js";
@@ -908,6 +910,7 @@ export async function generateMainImageAssets(options: {
     throw roundFailure;
   }
   stagedFiles.sort((left, right) => left.imageIndex - right.imageIndex);
+  let sceneImageSet: string | undefined;
   if (options.enforceVisualQuality && approved && options.scenePrompts) {
     const qualityImageFiles = stagedFiles.map((item) => {
       if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
@@ -958,6 +961,14 @@ export async function generateMainImageAssets(options: {
         reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
         onProgress: options.onProgress
       });
+      const diversity = diversityBySlot(qualityReport, totalExpectedImageCount);
+      const scores = sceneReport.items.map(item => ({
+        slot: item.imageIndex, ...scorePoster(item, diversity[item.imageIndex - 1])
+      }));
+      atomicWriteJson(path.join(taskDir, "poster-scores.json"), {
+        rubric: POSTER_RUBRIC, weights, scores, unverified: sceneReport.failures
+      });
+      options.onProgress?.("主图六维评估符合学习条件 " + scores.filter(s => s.eligible).length + "/" + totalExpectedImageCount);
       const rejectedImages = sceneReport.items
         .filter((item) => !isMainImageSceneAdherenceAccepted(item))
         .map((item) => item.imageIndex);
@@ -989,6 +1000,7 @@ export async function generateMainImageAssets(options: {
             prompt, imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
           };
         }), sceneReport);
+        sceneImageSet = set;
         options.onProgress?.("Local scene feedback image set: " + set);
       } catch (error) {
         options.onProgress?.("Scene feedback unavailable: " + String(error));
@@ -998,6 +1010,7 @@ export async function generateMainImageAssets(options: {
 
   return {
     promptFile,
+    sceneImageSet,
     generatedFiles: finalizeProductFolders(stagedFiles, productName, options.feishuRecordId || options.taskId),
     simulated: false
   };

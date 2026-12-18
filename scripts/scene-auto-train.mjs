@@ -1,3 +1,4 @@
+import {POSTER_RUBRIC} from "../dist/src/autolist/poster-score-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import {spawn} from "node:child_process";
@@ -11,7 +12,7 @@ import {LOCAL_QWEN_SCENE_PLANNER_VERSION as version} from "../dist/src/autolist/
 
 const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
 const stamp=file=>fs.existsSync(file)?fs.statSync(file,{bigint:true}).mtimeNs.toString():"none";
-export const inputStamp=root=>[version,reviewStamp(root),stamp(path.join(root,"images"))].join(":");
+export const inputStamp=root=>[version,POSTER_RUBRIC,reviewStamp(root),stamp(path.join(root,"images"))].join(":");
 
 export function compareCandidates(report,targets){
   function passes(lines){

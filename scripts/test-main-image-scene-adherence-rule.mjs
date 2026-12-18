@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { scorePoster, weights } from "../dist/src/autolist/poster-score-rules.js";
+import { COPY_REVIEW_MODEL } from "../dist/src/autolist/local-vision-ollama-contract.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -73,6 +75,7 @@ const acceptedPayload = validateMainImageSceneAdherencePayload({
   environmentMatch: true,
   interactionMatch: true,
   observedCopy: approved,
+  art: {naturalLight:true,materialDetail:true,restrainedDesign:true,readableType:true},
   observedInteraction: "activity_trace",
   productMatchesReference: true,
   productVisible: true,
@@ -150,6 +153,14 @@ assert.throws(() => validateMainImageSceneAdherencePayload({
 
 for (const change of [{interactionMatch:false},{productMatchesReference:false},{copyIssues:["漏卖点"]}])
   assert.equal(isMainImageSceneAdherenceAccepted({...acceptedItem,...change}),false);
+assert.deepEqual(scorePoster(acceptedItem,true).components,weights);
+assert.equal(scorePoster(acceptedItem,true).total,100);
+assert.equal(scorePoster(acceptedItem,null).total,null);
+assert.equal(scorePoster(acceptedItem,false).eligible,false);
+assert.equal(scorePoster({...acceptedItem,copyIssues:["副标题"]},true).eligible,false);
+assert.equal(scorePoster({...acceptedItem,art:{...acceptedItem.art,materialDetail:false,naturalLight:false}},true).eligible,false);
+assert.equal(scorePoster({...acceptedItem,productDominant:false},true).total,80);
+assert.throws(()=>scorePoster({...acceptedItem,art:{}},true),/Missing poster/);
 const temp = fs.mkdtempSync(path.join(os.tmpdir(),"local-vision-poster-"));
 const originalFetch = globalThis.fetch;
 try {
@@ -176,6 +187,26 @@ try {
   assert.equal(result.items[0].imageIndex,2);
   assert.equal(isMainImageSceneAdherenceAccepted(result.items[0]),true);
   assert.deepEqual(JSON.parse(fs.readFileSync(reportFile)),result);
+  let reviews=0;
+  globalThis.fetch=async(url,init)=>{
+    const {model,messages,think}=JSON.parse(init.body);
+    const reviewer=model===COPY_REVIEW_MODEL;
+    const renderer=reviewer?"qwen3.5":"qwen3-vl-instruct";
+    if(url.endsWith("/api/show"))return Response.json({renderer,parser:renderer,capabilities:["completion","vision"]});
+    assert.ok(!messages[0].content.includes(approved.headline));
+    if(reviewer){reviews++;assert.equal(think,false);}
+    const payload=reviewer ? {...acceptedPayload,productMatchesReference:reviews===1} :
+      {...acceptedPayload,observedCopy:{...approved,headline:"未核实"},productDominant:false};
+    return Response.json({model,done:true,done_reason:"stop",message:{content:JSON.stringify(payload)}});
+  };
+  const checked=await inspectMainImageSceneAdherence(options);
+  assert.equal(reviews,2);
+  assert.equal(checked.items[0].copyReview.accepted,true);
+  assert.equal(checked.items[0].copyReview.original.headline,"未核实");
+  assert.equal(checked.items[0].copyIssues.length,0);
+  assert.equal(isMainImageSceneAdherenceAccepted(checked.items[0]),false);
+  assert.equal(checked.items[1].copyReview.accepted,false);
+  assert.ok(checked.items[1].copyIssues.length);
   globalThis.fetch=async()=>new Response("offline",{status:503});
   const offline=await inspectMainImageSceneAdherence(options);
   assert.equal(offline.failures.length,2);

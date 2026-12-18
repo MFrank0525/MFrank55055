@@ -1,3 +1,4 @@
+import { POSTER_RUBRIC, type PosterScore } from "./poster-score-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteJson,atomicWriteFile } from "../utils/atomic-file.js";
@@ -11,7 +12,7 @@ import type { Health } from "./scene-release.js";
 import type { SceneSlot } from "./scene-feedback-action.js";
 
 type Evidence=SceneSlot & {id:string; audit:null|{
-  verified:boolean;diverse:boolean|null;productVisible:boolean;productDominant:boolean;brandFrameClear:boolean;
+  score?:PosterScore;verified:boolean;diverse:boolean|null;productVisible:boolean;productDominant:boolean;brandFrameClear:boolean;
   brandFrameBreathingRoom:boolean;needMatch:boolean;environmentMatch:boolean;
   interactionMatch:boolean;location:string;productMatchesReference:boolean;copyMatch:boolean;
 }};
@@ -30,6 +31,7 @@ export function imageDataset(root:string,version:string){
   const failures:string[]=[];
   const signals=outcomes(root);
   const stats=new Map<string,{products:Set<string>;wins:Set<string>;losses:Set<string>;shots:Map<string,boolean>;rejected:boolean}>();
+  const rejected = { unverified: 0, repeated: 0, quality: 0, humanOrMarket: 0, lowSceneScore: 0 };
   let rounds=0;
   for(const file of files){
     try{
@@ -54,7 +56,7 @@ export function imageDataset(root:string,version:string){
         const passes=shots.map((s,j)=>{
           const a=s.audit;
           return s.slot===4*i+j+1&&s.id===id&&s.round===i+1&&hash.test(s.rawImageDigest||"")&&hash.test(s.imageDigest)&&
-            a?.verified===true&&a.diverse===true&&a.productMatchesReference===true&&a.copyMatch===true&&
+            a?.score?.rubric===POSTER_RUBRIC && a.score.eligible===true && a.verified===true&&a.diverse===true&&a.productMatchesReference===true&&a.copyMatch===true&&
             a.productVisible&&a.productDominant&&a.needMatch&&a.environmentMatch&&a.interactionMatch&&
             a.brandFrameClear&&a.brandFrameBreathingRoom&&a.location===scene.locationConcept;
         });
@@ -68,7 +70,7 @@ export function imageDataset(root:string,version:string){
           h.rejected ||= verdict==="reject";
           if(lost)h.losses.add(product);
           if(won&&unique&&passes.every(Boolean))h.wins.add(product);
-          if(unique&&shots.every(s=>s.audit?.verified&&typeof s.audit.diverse==="boolean"&&
+          if(unique&&shots.every(s=>s.audit?.verified&&s.audit.score?.rubric===POSTER_RUBRIC&&typeof s.audit.diverse==="boolean"&&
               typeof s.audit.productMatchesReference==="boolean"&&typeof s.audit.copyMatch==="boolean")){
             for(const [j,s] of shots.entries()){
               if(!s.rawImageDigest)continue;
@@ -77,8 +79,13 @@ export function imageDataset(root:string,version:string){
             h.products.add(product);
           }
         }
-        if(verdict==="reject"||lost){excluded.add(key);continue;}
-        if(!passes.every(Boolean)||!unique||(item.total<90&&verdict!=="accept"&&!won))continue;
+        if(verdict==="reject"||lost){excluded.add(key);rejected.humanOrMarket++;continue;}
+        if(shots.some(s=>!s.audit?.verified || s.audit.score?.rubric!==POSTER_RUBRIC || s.audit.score.total===null)){
+          rejected.unverified++;continue;
+        }
+        if(!unique){rejected.repeated++;continue;}
+        if(!passes.every(Boolean)){rejected.quality++;continue;}
+        if(item.total<90&&verdict!=="accept"&&!won){rejected.lowSceneScore++;continue;}
         const messages=[{role:"user",content:sceneLessonPrompt(c.product,c.task,scene.locationConcept)},
           {role:"assistant",content:JSON.stringify(scene)}];
         samples.set(key,{product,caseId,id,set:file.slice(0,-5),split,line:JSON.stringify({messages})});
@@ -96,7 +103,7 @@ export function imageDataset(root:string,version:string){
   const health:Record<string,Health>={};
   for(const [adapter,h] of stats)health[adapter]={products:h.products.size,pass:[...h.shots.values()].filter(Boolean).length,
     total:h.shots.size,rejected:h.rejected,wins:h.wins.size,losses:h.losses.size};
-  const summary={version,key,health,rounds,ready,sets:files.length,failures,...counts};
+  const summary={version,key,health,rounds,rejected,rubric:POSTER_RUBRIC,ready,sets:files.length,failures,...counts};
   for(const [split,items] of Object.entries({train,holdout})){
     atomicWriteFile(path.join(dataset,split+".jsonl"),items.map(r=>r.line+"\n").join(""));
   }

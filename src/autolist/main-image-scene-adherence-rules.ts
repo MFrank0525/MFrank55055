@@ -7,7 +7,18 @@ import {
 } from "./scene-location-rules.js";
 
 export const LOCAL_QWEN_VISION_MODEL = "qwen3-vl:8b-instruct";
-export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-reference-copy-audit-v8";
+export const MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION = "local-qwen-vl-poster-score-v9";
+
+export const artFields = ["naturalLight", "materialDetail", "restrainedDesign", "readableType"] as const;
+export type ArtEvidence = Record<typeof artFields[number], boolean>;
+
+export function readArt(value: unknown): ArtEvidence {
+  const obj = value as Partial<ArtEvidence> | null;
+  for (const key of artFields) {
+    if (typeof obj?.[key] !== "boolean") throw new Error("Missing poster evidence for " + key);
+  }
+  return obj as ArtEvidence;
+}
 
 export interface MainImageSceneAdherenceItem {
   imageIndex: number;
@@ -20,8 +31,17 @@ export interface MainImageSceneAdherenceItem {
   observedInteraction: "human_action" | "activity_trace" | "none";
   productMatchesReference: boolean;
   observedCopy: ParsedMainImageCopy;
+  art: ArtEvidence;
   copyIssues: string[];
   independentOcrLines?: string[];
+  copyReview?: {
+    model: string;
+    original: ParsedMainImageCopy;
+    transcript?: ParsedMainImageCopy;
+    issues?: string[];
+    accepted: boolean;
+    error?: string;
+  };
   productVisible: boolean;
   productDominant: boolean;
   brandFrameClear: boolean;
@@ -93,6 +113,7 @@ export function validateMainImageSceneAdherencePayload(value: unknown, approved:
     observedInteraction,
     productMatchesReference:item.productMatchesReference,
     observedCopy,
+    art: readArt(item.art),
     copyIssues:comparePosterCopy(approved,observedCopy),
     productVisible: item.productVisible as boolean,
     productDominant: item.productDominant as boolean,

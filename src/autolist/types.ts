@@ -111,6 +111,7 @@ export interface ScenePlanArtifact {
 }
 
 export interface MainImageGeneratedFile {
+  publishImageDigest?: string;
   imageFile: string;
   rawImageFile?: string;
   shopFolder?: string;
@@ -122,6 +123,7 @@ export interface MainImageGeneratedFile {
 }
 
 export interface MainImageArtifact {
+  sceneImageSet?: string;
   promptFile: string;
   generatedFiles: MainImageGeneratedFile[];
   simulated: boolean;

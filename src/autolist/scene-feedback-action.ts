@@ -1,3 +1,4 @@
+import { scorePoster } from "./poster-score-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteJson } from "../utils/atomic-file.js";
@@ -41,6 +42,9 @@ export function recordSceneImages(root: string, caseId: string,
       copyMatch: Array.isArray(audit.copyIssues) && audit.copyIssues.length === 0,
       copyIssues: audit.copyIssues,
       observedCopy: audit.observedCopy,
+      copyReview: audit.copyReview,
+      art: audit.art,
+      score: verified && audit.art ? scorePoster(audit, diversity[i]) : null,
       independentOcrLines: audit.independentOcrLines,
       productDominant: audit.productDominant, productVisible: audit.productVisible,
       needMatch: audit.needMatch, environmentMatch: audit.environmentMatch,

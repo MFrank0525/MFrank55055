@@ -1,3 +1,6 @@
+import {weeklyCandidates,attributePair} from "../dist/src/autolist/scene-attribution.js";
+import {publishTargetKey} from "../dist/src/autolist/publish-identity.js";
+import {drainCompass} from "./scene-attribution.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -53,6 +56,40 @@ export async function testRollout(root,c,src,slots,report){
     {slot:12,imageDigest:slots[11].imageDigest}])assert.throws(()=>compareCovers(root,{old,next:{...next,...override}}));
   const retitled=save({summary:{...data.summary,from:"2025-01-08",to:"2025-01-14"},rows:[{...nextRow,title:"不同标题"}]});
   assert.throws(()=>compareCovers(root,{old,next:{...next,week:retitled}}),/controlled/);
+  const archive=path.join(root,"archive");
+  const targetIdentity={batchFingerprint:c.batch,recordId:c.record,taskId:c.taskId,shopCode:"11",watermarkNo:11};
+  const productFolder="shop/11/w11";
+  const completed={version:1,batchFingerprint:c.batch,recordId:c.record,createdAt:"2025-01-01T00:00:00Z",
+    task:{taskId:c.taskId,status:"done",publishArtifact:{simulated:false},feishuProductRecord:{recordId:c.record},
+      scenePlanArtifact:{caseId},titleSheetArtifact:{generatedFiles:[{title:"测试",distributedTo:productFolder}]},
+      mainImageArtifact:{sceneImageSet:set,simulated:false,generatedFiles:slots.map(s=>({productFolder:s.slot===11?productFolder:"other",
+        promptIndex:s.round,publishImageDigest:s.imageDigest}))}},
+    manifestEntries:[{targetIdentity,productFolder,watermarkNo:11,targetKey:publishTargetKey(targetIdentity),
+      status:"published",finalVerifyStatus:"publish_signal_confirmed"}]};
+  const proof=path.join(archive,c.batch,c.record+".json");
+  atomicWriteJson(proof,completed);
+  const inspect=()=>weeklyCandidates(root,archive,next.week);
+  assert.equal(inspect().stats.pending,1);
+  assert.equal(inspect().matches[0].candidate.link.score,100);
+  assert.equal(outcomes(root).size,0);
+  assert.throws(()=>attributePair(root,archive,{old,next:{...next,imageDigest:digest("changed")}}));
+  assert.throws(()=>attributePair(root,archive,{old,next:{...next,slot:12}}));
+  assert.throws(()=>attributePair(root,archive,{old,next:{...next,stableCover:false}}),/verified/);
+  const more=path.join(archive,c.batch,"another.json");
+  atomicWriteJson(more,completed);
+  assert.equal(inspect().stats.ambiguous,1);
+  fs.unlinkSync(more);
+  const item=completed.task.mainImageArtifact.generatedFiles[10];
+  item.publishImageDigest=digest("wrong after repair");
+  atomicWriteJson(proof,completed);
+  assert.equal(inspect().stats.missing,1);
+  item.publishImageDigest=next.imageDigest;
+  atomicWriteJson(proof,completed);
+  const inbox=path.join(root,"compass-inbox");
+  atomicWriteJson(path.join(inbox,"test.pair.json"),{old,next:{...next,set:undefined,slot:undefined}});
+  assert.equal(drainCompass(root,archive),"processed");
+  assert.equal(drainCompass(root,archive),"empty");
+  assert.equal(outcomes(root).size,1);
   assert.equal(compareCovers(root,{old,next}).result,"win");
   const shiftedOld=save({summary:{...data.summary,from:"2025-01-02",to:"2025-01-08"},rows:data.rows});
   const shiftedNext=save({summary:{...data.summary,from:"2025-01-09",to:"2025-01-15"},rows:[nextRow]});

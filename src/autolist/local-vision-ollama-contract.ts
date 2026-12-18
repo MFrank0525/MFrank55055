@@ -1,3 +1,4 @@
+export const COPY_REVIEW_MODEL = "qwen3.6:35b-a3b";
 export const LOCAL_VISION_RENDERER = "qwen3-vl-instruct";
 
 interface LocalVisionModelMetadata {
@@ -67,6 +68,7 @@ export async function assertLocalVisionModelAvailable(options: {
   const response = await fetch(`${options.host}/api/show`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "error",
     body: JSON.stringify({ model: options.model }),
     signal: options.signal
   });
@@ -80,7 +82,12 @@ export async function assertLocalVisionModelAvailable(options: {
   } catch {
     throw new Error("Local vision model preflight returned invalid JSON.");
   }
-  assertLocalVisionModelContract(metadata);
+  if (options.model === COPY_REVIEW_MODEL) {
+    if (metadata.renderer !== "qwen3.5" || metadata.parser !== "qwen3.5" ||
+        !metadata.capabilities?.includes("completion") || !metadata.capabilities.includes("vision")) {
+      throw Error("Invalid local copy reviewer");
+    }
+  } else assertLocalVisionModelContract(metadata);
 }
 
 export async function requestLocalVisionStructuredJson(options: {
@@ -95,7 +102,9 @@ export async function requestLocalVisionStructuredJson(options: {
   const response = await fetch(`${options.host}/api/chat`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "error",
     body: JSON.stringify({
+      ...(options.model === COPY_REVIEW_MODEL ? { think: false } : {}),
       model: options.model,
       stream: false,
       format: options.format,
@@ -113,7 +122,7 @@ export async function requestLocalVisionStructuredJson(options: {
     throw new Error(`Local vision structured request failed with HTTP ${response.status}: ${raw.slice(0, 500)}`);
   }
   const result = parseLocalVisionStructuredResponse(raw);
-  if (result.model && result.model !== options.model) {
+  if (result.model !== options.model) {
     throw new Error(`Local vision response model mismatch: expected ${options.model}, got ${result.model}.`);
   }
   return { model: result.model || options.model, payload: result.payload };

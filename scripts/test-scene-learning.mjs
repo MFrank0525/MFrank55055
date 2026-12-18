@@ -108,6 +108,7 @@ try {
   const labImages=path.join(root,"visual");
   saveCase(labImages,c);
   const report={model:vision,gateVersion,items:slots.map(s=>({imageIndex:s.slot,scenePrompt:plan.prompts[s.round-1],
+    art:{naturalLight:true,materialDetail:true,restrainedDesign:true,readableType:true},
     model:vision,productMatchesReference:true,copyIssues:[],productVisible:true,productDominant:true,needMatch:true,environmentMatch:true,interactionMatch:true,
     brandFrameClear:true,brandFrameBreathingRoom:true,observedLocationConcept:c.reviewed.find(r=>r.id===c.selected[s.round-1]).scene.locationConcept}))};
   const actual=slots.map(s=>({...s,rawImageDigest:digest("raw"+s.slot)}));
@@ -123,6 +124,11 @@ try {
     {code:"near_duplicate_images",pairs:[{left:"f1",right:"f5"}]},
     {code:"round_palette_homogeneity",pairs:[{leftRound:3,rightRound:4}]}]}},actual,report);
   assert.equal(count(),1);
+  report.items[3].art.readableType=false;
+  recordSceneImages(labImages,caseId,src,actual,report);
+  assert.equal(count(),4);
+  assert.equal(imageDataset(labImages,version).rejected.quality,1);
+  report.items[3].art.readableType=true;
   const partial={...report,items:report.items.slice(1),failures:[{imageIndex:1,issue:"timeout"}]};
   recordSceneImages(labImages,caseId,src,actual,partial);
   assert.equal(count(),4);

@@ -145,13 +145,14 @@ export function compareCovers(root:string,pair:{old:Cover;next:Cover}){
   const file=path.join(root,"comparisons",digest(JSON.stringify([report.listing,report.to]))+".json");
   if(fs.existsSync(file)){
     const prior=read(file);
+    if (prior.checksum!==digest(JSON.stringify([prior.old,prior.next]))) throw Error("Comparison checksum");
     for(const k of ["old","next"] as const){
-      if((["set","slot","imageDigest","priceFen","controls"] as const).some(f=>prior[k][f]!==pair[k][f]))throw Error("Conflicting cover");
+      if((["week","set","slot","imageDigest","priceFen","controls"] as const).some(f=>prior[k][f]!==pair[k][f]))throw Error("Conflicting cover");
     }
   }
   const pairData={old,next,report,checksum:digest(JSON.stringify([old,next]))};
   outcomes(root,{file:path.basename(file),data:pairData});
-  atomicWriteJson(file,pairData);
+  if(!fs.existsSync(file))atomicWriteJson(file,pairData);
   return report;
 }
 export function outcomes(root:string,update?:{file:string;data:unknown}){
