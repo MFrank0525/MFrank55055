@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
+import {setTimeout as delay} from "node:timers/promises";
+import {analysisDelay,markAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {library,loadCase,digest} from "../dist/src/autolist/scene-learning.js";
 import {webQuestionKey,webDirectory} from "../dist/src/autolist/scene-web-queue.js";
 import {teacherRequest,parseReferences} from "../dist/src/autolist/scene-lesson-action.js";
@@ -26,7 +28,7 @@ export function webJobs(root){
   return fs.readdirSync(dir).filter(name=>/^[0-9a-f]{64}\.json$/.test(name)).map(name=>{
     const job=read(path.join(dir,name));
     if(job.key+".json"!==name || !/^[0-9a-f]{64}$/.test(job.caseId) ||
-      !["ready","waiting","held","received"].includes(job.phase))throw Error("invalid-web-job");
+      !["ready","waiting","held","received","rejected"].includes(job.phase))throw Error("invalid-web-job");
     return job;
   }).sort((a,b)=>a.created-b.created);
 }
@@ -34,7 +36,8 @@ export function webStatus(root){
   const jobs=webJobs(root);
   return {bound:!!binding(root),paused:fs.existsSync(path.join(webDirectory(root),"pause")),
     ready:jobs.filter(j=>j.phase==="ready").length,waiting:jobs.filter(j=>j.phase==="waiting").length,
-    received:jobs.filter(j=>j.phase==="received").length,holds:jobs.filter(j=>j.phase==="held").map(j=>j.reason)};
+    received:jobs.filter(j=>j.phase==="received").length,rejected:jobs.filter(j=>j.phase==="rejected").length,
+    holds:jobs.filter(j=>j.phase==="held").map(j=>j.reason)};
 }
 
 export function decodeReply(text,ticket){
@@ -58,9 +61,9 @@ const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expect
   "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
 
 // A pass sends OR reads one message. Between passes Chrome stays open without a connection.
-export async function webTick(root,io=services){
+export async function webTick(root,io=services,signal){
   const dir=webDirectory(root);
-  const paused=()=>fs.existsSync(path.join(dir,"pause"));
+  const paused=()=>signal?.aborted||fs.existsSync(path.join(dir,"pause"));
   if(paused()||!fs.existsSync(path.join(dir,"questions")))return "idle";
   const lease={leaseFile:path.join(dir,"owner.json")};
   acquireBrowserProfileLease(lease);
@@ -79,17 +82,23 @@ export async function webTick(root,io=services){
       const url=binding(root);
       if(!url)return "unbound";
       if(job.topic && job.topic!==digest(url))throw Error("topic-changed");
-      if(webQuestionKey(loadCase(root,job.caseId))!==job.key)throw Error("local-job");
-      const {prompt,ticket}=teacherRequest(root,job.caseId);
+      const special=job.kind==="commerce"?
+        await (io.specialty??(await import("./commerce-teacher.mjs")).specialty)(job,root):null;
+      if(!special&&webQuestionKey(loadCase(root,job.caseId))!==job.key)throw Error("local-job");
+      const {prompt,ticket}=special??teacherRequest(root,job.caseId);
       if(job.ticket && job.ticket!==ticket)throw Error("local-job");
-      if(pendingTeacherCases(root).has(job.caseId)){
-        save({phase:"received",reason:null});
+      if(special?special.done:pendingTeacherCases(root).has(job.caseId)){
+        save({phase:"received",reason:null,...(special?{receipt:special.receipt}:{})});
         return "received";
       }
       if(job.phase==="ready" && modelBusy(root))return "busy";
       if(job.attempted && io.now()-(job.resumeTime??job.attempted)>15*60_000)throw Error("timeout");
       return await io.withTab(async page=>{
         attached=true;
+        if(io.withTab===withTab)markAnalysis(page,async(_page,timing)=>{
+          if(paused())throw Error("manual-interruption");
+          save({timing:[...(job.timing??[]),timing].slice(-12)});
+        });
         if(paused())return "idle";
         // Home after a browser restart is recoverable once per question.
         // Never replace a chat. Re-read and verify on a separate worker pass.
@@ -125,6 +134,16 @@ export async function webTick(root,io=services){
           return "settling";
         }
         if(io.now()-job.observed<5000)return "settling";
+        if(special){
+          const receipt=special.receive(state.replyText??state.last,{at:io.now(),topic:job.topic,attempted:job.attempted,
+            observed:job.observed,timing:job.timing,reply:hash});
+          if(receipt===null){
+            save({phase:"rejected",reason:"invalid-structure",finished:io.now()});
+            return "rejected";
+          }
+          save({phase:"received",reason:null,receipt});
+          return "received";
+        }
         let parsed;
         try{parsed=decodeReply(state.replyText??state.last,ticket);}
         catch{throw Error("invalid-reply");}
@@ -138,12 +157,14 @@ export async function webTick(root,io=services){
       // whose acknowledgement is unknown must stay behind the manual hold.
       if (!attached && error.message==="browser-unavailable" &&
           ((!job.attempted && job.phase==="ready") || (job.attempted && job.phase==="waiting")) &&
-          (job.connectionFailures??0)<3) {
-        const connectionFailures=(job.connectionFailures??0)+1;
-        save({connectionFailures,retryAt:io.now()+[60000,120000,180000][connectionFailures-1],reason:error.message});
+          ((job.connectionFailures??0)<3||job.kind==="commerce"&&!job.attempted&&job.phase==="ready")) {
+        // Without a browser connection there was no page action. Do not automatically
+        // recover a platform notice, uncertain submission, login failure or changed chat.
+        const connectionFailures=Math.min(4,(job.connectionFailures??0)+1);
+        save({connectionFailures,retryAt:io.now()+[60000,120000,180000,900000][connectionFailures-1],reason:error.message});
         return "backoff";
       }
-      save({phase:"held",reason:known.has(error.message)?error.message:"unconfirmed"});
+      save({phase:"held",heldAt:io.now(),reason:known.has(error.message)?error.message:"unconfirmed"});
       return "held";
     }
   }finally{releaseBrowserProfileLease(lease);}
@@ -164,6 +185,7 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
     const url=binding(library);
     if(!url)throw Error("missing-binding");
     if(fs.lstatSync(profile+"/SingletonLock",{throwIfNoEntry:false}))throw Error("browser-already-open");
+    await delay(analysisDelay());
     execFileSync("/usr/bin/open",["-na","Google Chrome","--args","--user-data-dir="+profile,
       "--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1",url]);
   }else if(cmd==="pause"){

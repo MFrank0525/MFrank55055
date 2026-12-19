@@ -10,7 +10,12 @@ import {root,vault,load,save,read,active,background,busy} from "./shop-study-col
 import {reviewVersion} from "./shop-study-quality.mjs";
 import {verifiedLabel} from "./shop-study-validate.mjs";
 import {orderedReports} from "./shop-study-learn.mjs";
-import {reviewDeployment,currentUse} from "./commerce-deployment.mjs";
+import {reviewDeployment} from "./commerce-deployment.mjs";
+import {liveUse} from "./commerce-clearance.mjs";
+import {trusted} from "./commerce-self-check.mjs";
+import {planPractice} from "./commerce-practice.mjs";
+import {pastQuestions,scorePast} from "./commerce-teacher-rules.mjs";
+import {correctionPlan,correctionScore} from "./commerce-teacher.mjs";
 import {planTraining,partitionHistory,cohorts,expirePerformance,refreshEvidence} from "./commerce-curriculum.mjs";
 import {checkTensors} from "./commerce-tensor-audit.mjs";
 import {inventory,receipt} from "./commerce-audit.mjs";
@@ -95,7 +100,7 @@ export function verifyReplay(data,folder){
   if(!valid(r.adapter)||sum(path.join(folder,"adapter.safetensors"))!==r.adapter||
     sum(path.join(folder,"dataset.json"))!==r.dataset||sum(path.join(folder,"settings.json"))!==r.settings||
     r.schema!==schema||v.base!==base||v.key!==data.key||v.final!==r.final||v.adapter!==r.adapter||
-    v.predictions!==data.holdout.length||Math.abs(v.after-r.after)>1e-5||r.scoreHash!==v.scoreHash)
+    v.priorCount!==r.priorAnswers?.length||v.predictions!==data.holdout.length||Math.abs(v.after-r.after)>1e-5||r.scoreHash!==v.scoreHash)
     throw Error("unverified cold reload");
   const measured=checkTensors(folder,r);
   if(data.review&&(!measured.recalculated||v.initial!==r.initial||v.changed!==r.changed||
@@ -104,10 +109,23 @@ export function verifyReplay(data,folder){
 }
 export function brief(data){
   return {key:data.key,fold:data.fold,train:data.train.length,holdout:data.holdout.length,
-    review:data.review,method:data.method,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
+    review:data.review,method:data.method,practice:data.practice,teacher:data.teacher,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
     trainGroups:data.trainGroups,holdoutGroups:data.holdoutGroups};
 }
-export async function trainOne(signal){
+export function historyBatches(){
+  const history=path.join(root,"training/history");
+  return (fs.existsSync(history)?fs.readdirSync(history):[]).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>{
+    const run=load("training/history/"+n);
+    if(!run||run.key+".json"!==n)throw Error("Missing historical receipt");
+    return run;
+  }).sort((a,b)=>a.finished-b.finished).map(run=>{
+    const folder=folderFor(run.key);
+    const f=path.join(folder,"dataset.json"),r=read(path.join(folder,"report.json"));
+    if(r.adapter!==run.adapter||r.dataset!==sum(f))throw Error("Prior input mismatch");
+    return read(f);
+  });
+}
+export async function trainOne(signal,{offline=false}={}){
   if(pausedState())return "paused";
   const quality=load("quality-status.json");
   if(!quality||quality.version!==reviewVersion||quality.remaining>0){
@@ -116,18 +134,15 @@ export async function trainOne(signal){
   }
   const previous=lastState(),full=dataset();
   const prior=previous.key?read(path.join(folderFor(previous.key),"dataset.json")):null;
-  const history=path.join(root,"training/history");
-  const batches=(fs.existsSync(history)?fs.readdirSync(history):[]).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>{
-    const run=load("training/history/"+n);
-    if(!run||run.key+".json"!==n)throw Error("Missing historical receipt");
-    const folder=folderFor(run.key);
-    const f=path.join(folder,"dataset.json"),r=read(path.join(folder,"report.json"));
-    if(r.adapter!==run.adapter||r.dataset!==sum(f))throw Error("Prior input mismatch");
-    return read(f);
-  });
-  const data=planTraining(full,prior,partitionHistory(batches));
-  const why=needsTraining(data,previous,prior?.train);
-  if(why!=="ready"){
+  const batches=historyBatches();
+  const registry=partitionHistory(batches);
+  const normal=planTraining(full,prior,registry);
+  const why=needsTraining(normal,previous,prior?.train);
+  const lesson=correctionPlan(batches,full.train.filter(r=>!registry.conflicts("train",r)));
+  const exercise=planPractice({data:normal,full,registry,batches,prior,previous,reason:why,offline,lesson,
+    reviewing:!!(quality.archive?.waiting||quality.second?.waiting)});
+  const data=exercise??normal;
+  if(!exercise&&why!=="ready"){
     save("training/pending.json",{...brief(data),status:why});
     return why;
   }
@@ -135,10 +150,12 @@ export async function trainOne(signal){
   const folder=folderFor(data.key);
   fs.mkdirSync(folder,{recursive:true,mode:0o700});
   const at=Date.now();
-  const parent=currentUse(previous.deployment)?previous.deployment.key:null;
+  const accepted=trusted(load("training/self-check.json"),previous)?liveUse():null;
+  const parent=accepted?.key??null;
   const origin=parent?read(path.join(folderFor(parent),"dataset.json")):null;
   const focus=previous.nextFocus??Object.keys(fields).map(()=>1);
-  const settings={parent,focus};
+  const history=pastQuestions(batches);
+  const settings={parent,focus,...(history.products.length?{priorProducts:history.products}:{})};
   save("training/pending.json",{...brief(data),status:"training",at});
   const {writeReport}=await import("./commerce-report.mjs");
   writeReport();
@@ -153,11 +170,12 @@ export async function trainOne(signal){
     if(report.parent!==parent||report.adapter===previous.adapter)throw Error("invalid predecessor or repeated weights");
     await runPython("replay",folder,signal);
     const {r,checks}=verifyReplay(data,folder);
-    const deployment=reviewDeployment(previous.deployment,{key:data.key,adapter:r.adapter,checks},origin,data,r);
+    const deployment=reviewDeployment(accepted,{key:data.key,adapter:r.adapter,checks},origin,data,r);
     const result={...brief(data),at,finished:Date.now(),base,schema,adapter:r.adapter,initial:r.initial,final:r.final,
       total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
       steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
-      parent,focus,diagnostics:r.diagnostics,
+      parent,focus,diagnostics:r.diagnostics,correction:correctionScore(data,r.diagnostics?.trainAnswers),
+      priorCorrections:scorePast(history,settings,r.priorAnswers),
       status:checks.qualified?"qualified":"quarantined",active:deployment.key,deployment,
       nextFocus:r.trainError.map((v,i)=>1+Math.min(0.5,v/2+(r.diagnostics?.flat[i]?0.1:0)))};
     atomicWriteJson(path.join(folder,"evaluation.json"),result);
@@ -176,14 +194,14 @@ export async function trainOne(signal){
     return info.status;
   }
 }
-export async function trainTick(){
+export async function trainTick(options={}){
   if(active()||pausedState())return "busy";
   return background(async signal=>{
     const restored=ensureWeights(signal);
     const before=inventory();
     let status="error";
     try{
-      status=await trainOne(signal);
+      status=await trainOne(signal,options);
       return status;
     }finally{
       const pending=load("training/pending.json");
@@ -194,7 +212,7 @@ export async function trainTick(){
 
 export function status(){
   const s=lastState(),pending=load("training/pending.json");
-  return {pending,latest:s.key?{...s,deployment:s.deployment?{...s.deployment,seen:s.deployment.seen?.length}:null,checks:{original:s.checks.before.mean,adapter:s.checks.after.mean,
+  return {pending,latest:s.key?{...s,diagnostics:s.diagnostics?{...s.diagnostics,trainAnswers:undefined}:undefined,deployment:s.deployment?{...s.deployment,seen:s.deployment.seen?.length}:null,checks:{original:s.checks.before.mean,adapter:s.checks.after.mean,
     majority:s.checks.naive.mean,weak:s.checks.weak,allowed:s.checks.allowed,shops:s.checks.shops}}:null};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){

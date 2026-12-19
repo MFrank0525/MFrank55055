@@ -91,10 +91,11 @@ async function readAgain(file,signal){
     signal:AbortSignal.any([signal,AbortSignal.timeout(60000)])});
   return payload;
 }
-export async function revisit(rows,signal,cover,recognize,io={get:load,put:save,read:readAgain},limit=6){
+export async function revisit(rows,signal,cover,recognize,io={get:load,put:save,read:readAgain},limit=6,mode="paid"){
+  if(!["paid","archive"].includes(mode)||!Number.isInteger(limit)||limit<0||limit>12)throw Error("Invalid review budget");
   const queue=[];
   for(const item of rows){
-    if(!item.priority)continue;
+    if(mode==="paid"?!item.priority:item.priority!==0)continue;
     const first=io.get(reviewFile(item.lesson));
     if(!first||first.usable||!reasons.has(first.reason))continue;
     const prior=io.get(secondFile(first.key));
@@ -107,7 +108,7 @@ export async function revisit(rows,signal,cover,recognize,io={get:load,put:save,
   for(const {lesson,first} of batch){
     signal.throwIfAborted();
     const file=cover(lesson.image);
-    const record={first:first.key,at:Date.now(),model,status:"unconfirmed"};
+    const record={first:first.key,at:Date.now(),model,mode,status:"unconfirmed"};
     let candidate,proof;
     try{
       record.answer=await io.read(file,signal);

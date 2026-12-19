@@ -37,7 +37,7 @@ export function receipt(kind,before,details,home=path.dirname(library)){
   const at=Date.now();
   const record={at,kind,...details,before:before.stamp,after:after.stamp,
     changed:changed.map(w=>w.actual),missing:missing.map(w=>w.actual),
-    approved:load("training/state.json")?.active??null};
+    approved:load("training/enabled.json")?.enabled?load("training/enabled.json").key:null};
   save("training/receipts/"+at+"-"+kind+".json",record);
   save("training/latest-"+kind+".json",record);
   if(missing.length)throw Error("Previously saved adapter missing");

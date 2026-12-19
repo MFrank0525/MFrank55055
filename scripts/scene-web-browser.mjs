@@ -91,7 +91,7 @@ export async function restoreTopic(page,url){
       throw Error("topic-not-unique");
   };
   await check();
-  await waitForAnalysis(page);
+  await waitForAnalysis(page,"restore");
   await check();
   await entry.click({timeout:4000});
   await page.waitForURL(url,{timeout:10000});
@@ -107,13 +107,14 @@ export async function submit(page,url,prompt,expected,beforeSend){
   const check=async draft=>{
     const now=await inspect(page,url);
     if(now.generating||now.count!==expected.count||now.last!==expected.last)throw Error("page-changed");
-    if(await input.inputValue()!==draft)throw Error("draft-changed");
+    if(await input.inputValue()!==draft||await page.locator('input[type=file]').evaluateAll(items=>items.some(e=>e.files?.length))||
+      await page.locator('[class*="attachment"]:visible,[class*="file-card"]:visible').count())throw Error("draft-changed");
   };
   await check("");
-  await waitForAnalysis(page);
+  await waitForAnalysis(page,"input");
   await check("");
   await input.fill(prompt,{timeout:5000});
-  await waitForAnalysis(page);
+  await waitForAnalysis(page,"submit");
   await check(prompt);
   if(page.url()!==url)throw Error("wrong-topic");
   beforeSend();

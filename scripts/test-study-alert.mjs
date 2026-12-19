@@ -67,5 +67,15 @@ try{
   fs.writeFileSync(hold,JSON.stringify({...fixture,at:fixture.at+2}));
   const stale=async (_text,_id,current)=>{fs.unlinkSync(hold);assert.equal(current(),false);throw Error("resolved")};
   assert.equal(await notifyHold(tmp,stale,610000),"resolved");
+  const {teacherNotice}=await import("./shop-study-alert.mjs");
+  const web={phase:"held",reason:"platform-hold",heldAt:621000,caseId:"private"};
+  const before=n;
+  assert.equal(await teacherNotice(tmp,[web],mock,622000),"sent");
+  assert.equal(await teacherNotice(tmp,[web],mock,623000),"sent");
+  assert.equal(n,before+1);
+  assert.ok(!messageFor({kind:"teacher",at:web.heldAt,reason:web.reason}).includes("private"));
+  assert.equal(await teacherNotice(tmp,[{...web,reason:"unconfirmed"}],mock,624000),"none");
+  assert.equal(await teacherNotice(tmp,[{...web,phase:"waiting"}],mock,625000),"none");
+  assert.equal(n,before+1);
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
 console.log("Study Feishu origin, receipt, retry, recovery and deduplication passed");

@@ -74,7 +74,7 @@ export function render(shops,lookup,now,review=()=>undefined){
   const cards=ids.map(code=>'<h2 id="shop-'+code+'">'+code+' 店</h2>'+photos.filter(x=>x.code===code).map(x=>x.html).join("")+'<a href="#top">返回页首</a>').join("");
   return '<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>主图学习日报</title>'+
     '<style>'+style+'</style><body id="top">'+
-    '<h1>主图学习日报 · '+chinaDay(now)+'</h1><p>商品管理 '+shops.length+'/20 店　罗盘 '+shops.filter(s=>s.compass!=null).length+'/20 店　去重链接 '+rows.length+' 条　已读图 '+photos.length+' 条</p>'+
+    '<h1>主图学习日报 · '+chinaDay(now)+'</h1><p>商品管理 '+shops.length+'/20 店　罗盘 '+shops.filter(s=>s.compass!=null).length+'/20 店　去重链接 '+rows.length+' 条　已读图 '+photos.length+' 条　单图格式异常隔离 '+shops.reduce((n,s)=>n+(s.isolated??0),0)+' 条</p>'+
     '<p>按链接统计，文字复核通过 '+counts.usable+' 条，暂不使用 '+counts.disputed+' 条，待复核 '+counts.waiting+' 条。训练按图片去重，复核通过不代表已训练或已用于生产。</p>'+
     '<section><table class="overview"><thead><tr>'+["店","销量前 200","新上","近七日成交","新上且成交","自然","搜索","明确自然搜索"].map(x=>"<th>"+x+"</th>").join("")+'</tr></thead><tbody>'+progress+'</tbody></table></section>'+
     '<p>上表按商品链接计数。新上指近 30 日内创建并上架。自然与搜索可能重叠。自然搜索仅计入罗盘明确标注的自然搜索成交。</p>'+

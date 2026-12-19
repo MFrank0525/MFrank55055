@@ -3,6 +3,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay,cursor,advance} from "../dist/src/autolist/shop-study-rules.js";
+import {library} from "../dist/src/autolist/scene-learning.js";
 import {active,busy,root,vault,background,read,load,save,captureStore,recordFailure} from "./shop-study-collect.mjs";
 import {learnStore,rebuild,refreshReport} from "./shop-study-learn.mjs";
 import {validatePending} from "./shop-study-validate.mjs";
@@ -30,19 +31,45 @@ export async function runStep(state,signal,io){
   if(data.code!==state.code)throw Error("wrong shop");
   return {next:advance(state,state.phase,data.at),result:state.phase+"-saved"};
 }
-async function observe(state,signal){
+async function observe(state,signal,limit){
   const restored=ensureWeights(signal);
   const before=inventory();
   let status="incomplete",pending;
   try{
-    pending=await learnStore(state,signal);
-    const review=await validatePending(signal);
+    pending=await learnStore(state,signal,limit);
+    const review=await validatePending(signal,240,trainingPaused()?0:2);
     if(!pending)pending=review.remaining||review.second.waiting;
     status="observed";
     return pending;
   }finally{
     receipt("observation",before,{status,restored,shop:state.code,pending});
   }
+}
+function trainingPaused(){
+  return [root,library].some(dir=>fs.existsSync(path.join(dir,"pause-training")));
+}
+export function localQueueDue(q,now=Date.now()){
+  if(!q?.archive||q.remaining||q.second.waiting||q.archive.waiting)return true;
+  return !!(q.second.deferred||q.archive.deferred)&&now-q.at>=900000;
+}
+// The local queue reads stored images and loopback inference only, including during a platform hold.
+export async function reviewIdle(){
+  if(active()||busy()||trainingPaused())return "busy";
+  const state=load(name);
+  if(!state||!localQueueDue(load("quality-status.json")))return "empty";
+  return background(async signal=>{
+    const restored=ensureWeights(signal),before=inventory();
+    let status="incomplete";
+    try{
+      await validatePending(signal,160,10);
+      signal.throwIfAborted();
+      rebuild(state);
+      status="observed";
+      return "reviewed";
+    }finally{
+      receipt("observation",before,{status,restored,offline:true,shop:state.code||"all"});
+    }
+  });
 }
 async function relay(){
   try{
@@ -52,7 +79,7 @@ async function relay(){
     return "retry";
   }
 }
-export async function studyTick(){
+export async function studyTick({short=false}={}){
   if(active())return "busy";
   if(fs.existsSync(path.join(root,"hold"))){
     await relay();
@@ -66,13 +93,14 @@ export async function studyTick(){
     const retry=path.join(root,"ordered-retry.json");
     const state=position();
     if(state.phase==="complete")return "complete";
+    if(short&&state.phase!=="learn")return "waiting";
     if(fs.existsSync(retry)){
       const failure=read(retry);
       if(failure.code===state.code&&failure.kind===state.phase&&failure.next>Date.now())return "backoff";
     }
     save(name,state);
     try{
-      const {next,result,pending}=await runStep(state,signal,{read:captureStore,learn:observe,publish:rebuild});
+      const {next,result,pending}=await runStep(state,signal,{read:captureStore,learn:(s,a)=>observe(s,a,short?3:16),publish:rebuild});
       signal.throwIfAborted();
       save(name,next);
       if(state.phase!=="learn")refreshReport(next);

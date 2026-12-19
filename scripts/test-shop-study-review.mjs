@@ -78,7 +78,12 @@ assert.equal(get(secondFile(reviewKey(lesson))).answer.headline,answer.headline)
 assert.equal(await revisit(tasks,signal,k=>k,proofLines,io),0);
 assert.equal(attempted.length,3);
 await assert.rejects(revisit([{lesson:third,code:"01",priority:1}],AbortSignal.abort(),k=>k,proofLines,io));
-console.log("Priority rereading, independent geometry, evidence retention and abstention passed");
+assert.equal(await revisit(tasks,signal,k=>k,proofLines,io,1,"archive"),0);
+assert.equal(resolveLabel(third,get).second,"approved");
+assert.equal(attempted.at(-1),third.image);
+assert.equal(await revisit(tasks,signal,k=>k,proofLines,io,1,"archive"),0);
+assert.equal(attempted.length,4);
+console.log("Priority and archival review, independent geometry, evidence retention and abstention passed");
 const {render}=await import("./shop-study-report.mjs");
 const item={code:"02",at:Date.now(),compass:1,rows:[{name:"示例",id:"123",img:"raw",fresh:true,signals:{cardOrders:1,naturalSearchOrders:1,searchOrders:1},
   created:Date.now(),listed:Date.now(),rank:3}]};

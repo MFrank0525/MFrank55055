@@ -35,7 +35,7 @@ async function recognize(images,signal){
   if(results.length>1&&results.every(x=>x===null))throw Error("Apple Vision unavailable");
   return results;
 }
-export async function validatePending(signal,limit=240){
+export async function validatePending(signal,limit=240,practice=0){
   const {orderedReports}=await import("./shop-study-learn.mjs");
   const stores=orderedReports(load("sequence.json"));
   const rows=new Map();
@@ -79,13 +79,18 @@ export async function validatePending(signal,limit=240){
   }
   const remaining=queue.length-processed;
   const second={approved:0,unconfirmed:0,deferred:0,waiting:0};
-  if(!remaining)second.waiting=await revisit(rows.values(),signal,cover,recognize);
-  for(const {code,lesson} of rows.values()){
+  const archive={...second};
+  if(!remaining){
+    second.waiting=await revisit(rows.values(),signal,cover,recognize);
+    // Only use spare capacity for locally archived covers. These cannot gain sales credit.
+    if(!second.waiting)archive.waiting=await revisit(rows.values(),signal,cover,recognize,undefined,practice,"archive");
+  }
+  for(const {code,lesson,priority:rank} of rows.values()){
     const result=resolveLabel(lesson);
     if(result.review)count(code,result.review);
-    if(result.second)second[result.second]++;
+    if(result.second)(rank?second:archive)[result.second]++;
   }
-  const record={version:reviewVersion,at:Date.now(),counts,reasons,processed,failures,remaining,total:rows.size,second};
+  const record={version:reviewVersion,at:Date.now(),counts,reasons,processed,failures,remaining,total:rows.size,second,archive};
   save("quality-status.json",record);
   return record;
 }

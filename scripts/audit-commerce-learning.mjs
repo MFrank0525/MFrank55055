@@ -7,11 +7,18 @@ import {getOrderedShopCodes} from "../dist/src/autolist/shop-rules.js";
 import {cursor} from "../dist/src/autolist/shop-study-rules.js";
 import {root,vault,load,read} from "./shop-study-collect.mjs";
 import {store,verifyReplay} from "./commerce-training.mjs";
+import {reviewMistakes,verifyPractice} from "./commerce-practice.mjs";
 import {partitionHistory} from "./commerce-curriculum.mjs";
 import {inventory} from "./commerce-audit.mjs";
 import {checkTensors,tensorBytes} from "./commerce-tensor-audit.mjs";
 import {proposal,confirmed,secondFile} from "./shop-study-second.mjs";
-import {currentUse} from "./commerce-deployment.mjs";
+import {liveUse,authorized,proofPath} from "./commerce-clearance.mjs";
+import {assess,certificate} from "./commerce-forward-rules.mjs";
+import {verifyCorrection,correctionScore,verifyReceipt,receiptPath} from "./commerce-teacher.mjs";
+import {makeExam,pastQuestions,scorePast} from "./commerce-teacher-rules.mjs";
+import {approvedScope} from "./commerce-bridge.mjs";
+import {library} from "../dist/src/autolist/scene-learning.js";
+import {webJobs} from "./scene-web.mjs";
 
 const sha=buf=>createHash("sha256").update(buf).digest("hex");
 const names=rel=>fs.existsSync(path.join(root,rel))?fs.readdirSync(path.join(root,rel)).filter(n=>n.endsWith(".json")):[];
@@ -55,6 +62,10 @@ export function auditLearning(){
     init.set(original.hash,file);
   }
   let verifiedDeltas=0,checks=0,evaluated=0;
+  const practiced=new Set(),corrected=new Set();
+  const jobs=webJobs(library).filter(j=>j.kind==="commerce");
+  let teacherTimingChecks=0;
+  let teacherJudgments=0,improvedFields=0;
   for(const s of runs){
     const file=path.join(store,"runs",s.key,"initial.safetensors");
     if(fs.existsSync(file))init.set(tensorBytes(fs.readFileSync(file)).hash,file);
@@ -64,6 +75,41 @@ export function auditLearning(){
     archiveProof(s);
     const data=read(path.join(dir,"dataset.json"));
     const {r,checks:score}=verifyReplay(data,dir);
+    if(r.diagnostics?.trainAnswers){
+      assert.deepEqual(r.diagnostics,s.diagnostics);
+      assert.equal(r.diagnostics.trainAnswers.length,r.diagnostics.count);
+      reviewMistakes(data,r.diagnostics.trainAnswers);
+    }
+    assert.deepEqual(data.practice,s.practice);
+    assert.deepEqual(data.teacher,s.teacher);
+    const teacherFile=receiptPath(data.key);
+    if(fs.existsSync(path.join(root,teacherFile))){
+      const receipt=paired(teacherFile);
+      assert.ok(receipt.attempted>=s.finished);
+      const exam=makeExam(s,data);
+      const result=verifyReceipt(exam,receipt);
+      const matching=jobs.filter(j=>j.caseId===s.key);
+      if(matching.length){
+        assert.equal(matching.length,1);
+        const [j]=matching;
+        assert.ok(j.ticket===exam.ticket&&j.attempted===receipt.attempted&&j.replyHash===receipt.reply&&
+          j.topic===receipt.topic&&j.request===result.request&&receipt.at-j.observed>=5000);
+        if(j.phase==="received")assert.equal(j.receipt,sha(JSON.stringify(receipt)));
+      }
+      if(r.diagnostics.panel==="named-v2"){
+        assert.ok(receipt.observed&&receipt.timing?.length>=2);
+        teacherTimingChecks+=receipt.timing.length;
+      }
+      teacherJudgments++;
+    }
+    const which=data.teacher?used.findIndex(b=>b.key===data.teacher.source):-1;
+    const teacher=which<0?undefined:paired(receiptPath(data.teacher.source));
+    if(teacher)assert.ok(teacher.at<=s.at);
+    verifyCorrection(data,used[which],runs[which],teacher,corrected);
+    assert.deepEqual(s.correction,correctionScore(data,r.diagnostics?.trainAnswers));
+    improvedFields+=s.correction?.correct??0;
+    assert.deepEqual(s.priorCorrections,scorePast(pastQuestions(used),read(path.join(dir,"settings.json")),r.priorAnswers));
+    verifyPractice(data,used.at(-1),runs[used.length-1]?.diagnostics?.trainAnswers,practiced);
     assert.equal(s.final,r.final);
     assert.equal(s.adapter,r.adapter);
     assert.equal(s.changed,r.changed);
@@ -107,7 +153,23 @@ export function auditLearning(){
     evaluated+=s.checked;
     used.push(data);
   }
-  partitionHistory(used);
+  const registry=partitionHistory(used);
+  const windows=names("training/forward/proofs");
+  for(const file of windows){
+    const id=file.slice(0,-5);
+    const proof=paired(proofPath(id));
+    assert.equal(sha(JSON.stringify(proof)),id);
+    const {trial,rows,result}=proof;
+    assert.ok(!rows.some(r=>registry.conflicts("holdout",r)));
+    for(const row of rows){
+      const label=paired("quality/"+row.qualityKey+".json");
+      assert.ok(label.usable&&label.image===row.image);
+    }
+    const teacher=paired(receiptPath(trial.key));
+    const outcome=assess(trial,rows,result);
+    assert.deepEqual(paired("training/forward/scores/"+file),outcome);
+    assert.deepEqual(certificate(proof,teacher)?.allowed??[],outcome.allowed);
+  }
   const receipts=names("training/receipts").map(n=>paired("training/receipts/"+n));
   for(const item of receipts){
     assert.equal(item.missing.length,0);
@@ -115,12 +177,12 @@ export function auditLearning(){
   }
   const enabled=load("training/enabled.json");
   if(enabled?.enabled){
-    const active=paired("training/state.json");
-    assert.ok(currentUse(active.deployment));
-    assert.equal(active.active,enabled.key);
-    assert.equal(active.deployment.adapter,enabled.adapter);
-    assert.ok(enabled.allowed.length&&enabled.allowed.every(k=>active.deployment.allowed.includes(k)));
+    const active=liveUse();
+    assert.ok(authorized(enabled,active));
+    assert.deepEqual(active,paired("training/clearance.json"));
     const approved=runs.find(r=>r.key===enabled.key);
+    const exam=makeExam(approved,used.find(d=>d.key===enabled.key));
+    assert.deepEqual(enabled.scope,approvedScope(exam,verifyReceipt(exam,paired(receiptPath(enabled.key))),enabled.allowed));
     assert.ok(approved?.checks.qualified&&enabled.allowed.every(k=>approved.checks.allowed.includes(k)));
   }
   const proof=names("training/restore").map(n=>paired("training/restore/"+n));
@@ -128,7 +190,7 @@ export function auditLearning(){
   return {ok:true,completed:sequence.completed.length,shop:sequence.code,timedWaits:timing.length,
     measuredObservations:receipts.filter(r=>r.kind==="observation").length,
     files:all.weights.length,trained:runs.length,uniqueParameters:unique.size,recomputedDeltas:verifiedDeltas,
-    coldReplayRows:evaluated,independentOcrRows:checks,restoredFromVault:vaultOnly.map(v=>v.matched),
-    enabled:enabled?.enabled===true,pausedForPlatform:fs.existsSync(path.join(root,"hold"))};
+    coldReplayRows:evaluated,independentOcrRows:checks,practicedFields:practiced.size,restoredFromVault:vaultOnly.map(v=>v.matched),
+    independentWindows:windows.length,teacherJudgments,teacherTimingChecks,correctedFields:corrected.size,improvedFields,enabled:enabled?.enabled===true,pausedForPlatform:fs.existsSync(path.join(root,"hold"))};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url))console.log(JSON.stringify(auditLearning(),null,2));

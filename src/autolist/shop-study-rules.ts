@@ -49,7 +49,7 @@ const families=[
   ["眼部护理",/眼罩|眼部|护眼/],["睡眠",/睡眠|助眠/],["足部",/足底|脚部|足部/],
   ["营养",/维生素|蛋白粉|钙片|鱼油/],["测量",/血压计|血糖仪|体温计/],["创面",/创口贴|创面敷料|创伤敷料/]
 ] as const;
-const family=(name:string)=>families.find(([,rx])=>rx.test(name))?.[0];
+export const family=(name:string)=>families.find(([,rx])=>rx.test(name))?.[0];
 export const choices={
   style:["生活实景","纯色棚拍","简洁图形","商品特写","复杂拼贴","其他"],
   layout:["上文下图","左文右图","右文左图","居中分层","其他"],
@@ -70,7 +70,7 @@ export type Signals={
   cardOrders?:number|null;naturalOrders?:number|null;searchOrders?:number|null;searchBuyers?:number|null;naturalSearchOrders?:number|null;
   nonAdPeriodOrders?:number|null;adCost?:number|null;searchClicks?:number|null;cardClicks?:number|null;
 };
-type Example={image:string;name:string;at:number;code:string;id:string;signals:Signals;study:Study;fresh:boolean};
+export type Example={image:string;name:string;at:number;code:string;id:string;signals:Signals;study:Study;fresh:boolean};
 export function priority(r:{signals:Signals;fresh:boolean}){
   const s=r.signals;
   // These channels can overlap. Use the strongest observation, never sum them.
@@ -78,7 +78,7 @@ export function priority(r:{signals:Signals;fresh:boolean}){
   return base*(r.fresh?1.25:1);
 }
 const bands=["headline","subtitle","points"] as const;
-function sizes(r:{headline:string;subtitle:string;points:string[]}){
+export function sizes(r:{headline:string;subtitle:string;points:string[]}){
   const n=(s:string)=>Array.from(s.trim()).length;
   return {headline:n(r.headline),subtitle:n(r.subtitle),points:r.points.length?Math.round(r.points.map(n).reduce((a,b)=>a+b,0)/r.points.length):0};
 }
@@ -86,9 +86,8 @@ export interface Profile {
   count:number;shops:number;layout:string;style:string;cue:string;setting:string;validUntil?:number;
   headline:number;subtitle:number;points:number;
 }
-export type Index={schema:1;updated:number;profiles:Record<string,Profile>};
-export function fit(rows:Example[],now:number):Index{
-  const index:Index={schema:1,updated:now,profiles:{}};
+export type Index={schema:1;updated:number;profiles:Record<string,Profile>;policy?:string};
+export function evidenceGroups(rows:Example[],now:number){
   const seen=new Set<string>(),images=new Set<string>();
   const groups=new Map<string,Example[]>();
   const latest=[...rows].sort((a,b)=>b.at-a.at||priority(b)-priority(a)).filter(row=>{
@@ -108,9 +107,19 @@ export function fit(rows:Example[],now:number):Index{
     list.push({...row,study});
     groups.set(f,list);
   }
-  for(const [f,list] of groups){
+  return groups;
+}
+export function fit(rows:Example[],now:number):Index{
+  const index:Index={schema:1,updated:now,profiles:{}};
+  for(const [f,list] of evidenceGroups(rows,now)){
+    const item=summarize(list);
+    if(item)index.profiles[f]=item;
+  }
+  return index;
+}
+export function summarize(list:Example[]):Profile|undefined{
     const shops=new Set(list.map(r=>r.code)).size;
-    if(list.length<3||shops<2)continue;
+    if(list.length<3||shops<2)return;
     function winner(k:keyof typeof choices){
       const scores=new Map<string,number>();
       for(const r of list){
@@ -124,11 +133,9 @@ export function fit(rows:Example[],now:number):Index{
       let half=a.reduce((n,x)=>n+x.w,0)/2;
       return a.find(x=>(half-=x.w)<=0)?.n||0;
     }
-    index.profiles[f]={count:list.length,shops,validUntil:Math.min(...list.map(r=>r.at))+14*day,
+    return {count:list.length,shops,validUntil:Math.min(...list.map(r=>r.at))+14*day,
       layout:winner("layout"),style:winner("style"),cue:winner("cue"),
       setting:winner("setting"),headline:median("headline"),subtitle:median("subtitle"),points:median("points")};
-  }
-  return index;
 }
 function profile(model:Index|undefined,name:string){
   const f=family(name),p=f&&model?.profiles?.[f];
@@ -249,7 +256,7 @@ export function applySpecialist(index:Index|undefined,name:string,picks:Record<s
   const result={...current};
   for(const k of Object.keys(choices) as (keyof typeof choices)[]){
     const x=picks[k];
-    if(typeof x==="string"&&choices[k].includes(x)&&!["其他","复杂拼贴"].includes(x))result[k]=x;
+    if(current[k]!=="其他"&&typeof x==="string"&&choices[k].includes(x)&&!["其他","复杂拼贴"].includes(x))result[k]=x;
   }
   for(const k of bands){
     const x=picks[k];

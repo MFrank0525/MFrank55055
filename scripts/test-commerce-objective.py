@@ -1,5 +1,5 @@
 """No GPU, network, seller records or credentials are used in this test."""
-from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask
+from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, panel
 
 encode = lambda text: list(text)
 product = "日常外出产品"
@@ -27,4 +27,25 @@ assert len(pairs) == 6 and pairs[-1][1] is None
 assert contrast_mask(batch[0], batch[1]) == [0, 0]
 assert contrast_mask(batch[0], batch[3]) == [1, 0]
 assert contrast_mask(batch[0], {**batch[3], "product": batch[0]["product"]}) == [0, 0]
+focus = [dict(group="a", y=[0, 1], weight=1, revisit=[0]), dict(group="b", y=[0, 1], weight=1)]
+assert balance(focus) == [[1.3, 1.0], [1.0, 1.0]]
+combined = [{**focus[0], "teacherFocus": [0, 1]}, focus[1]]
+assert balance(combined) == [[1.5, 1.5], [1.0, 1.0]]
+for invalid in ([-1], [0, 0], [True], [2]):
+    try:
+        balance([{**focus[0], "teacherFocus": invalid}])
+        raise AssertionError("Invalid teacher decision")
+    except ValueError:
+        pass
+    try:
+        balance([{**focus[0], "revisit": invalid}])
+        raise AssertionError("Bad focus accepted")
+    except ValueError:
+        pass
+panel_rows = [dict(image=str(i), weight=1.0) for i in range(170)]
+panel_rows[-1]["teacherFocus"] = [0]
+panel_rows[-2]["weight"] = 1.8
+observed = panel(panel_rows, 64)
+assert len(observed) == len(set(x["image"] for x in observed)) == 64
+assert observed[0]["image"] == "169" and observed[1]["image"] == "168"
 print("Product conditioning, train-only class balancing and collapse detection passed")

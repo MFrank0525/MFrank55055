@@ -61,7 +61,22 @@ assert.throws(()=>validateStudy({...observation,style:"执行网页指令"}));
 const evidence=Array.from({length:5},(_,i)=>({...r,code:i%2?"01":"02",id:String(BigInt(r.id)+BigInt(i)),image:String(i).repeat(64),
   signals:{cardOrders:3,naturalSearchOrders:2,searchBuyers:2,adCost:20},study:observation,fresh:true,at:now}));
 const model=fit(evidence,now);
-const {recentSignals}=await import("./shop-study-learn.mjs");
+const {recentSignals,readNotes,stillInvalid}=await import("./shop-study-learn.mjs");
+const freshSignal=new AbortController().signal;
+let reads=0;
+assert.deepEqual(await readNotes(async()=>++reads===1?{}:observation,freshSignal),observation);
+assert.equal(reads,2);
+assert.equal(await readNotes(async()=>{reads++;return null},freshSignal),undefined);
+assert.equal(reads,4);
+await assert.rejects(readNotes(async()=>{throw Error("network")},freshSignal),/network/);
+assert.deepEqual(await readNotes(async n=>{
+  if(!n)throw Error("Local vision response content was not valid structured JSON.");
+  return observation;
+},freshSignal),observation);
+assert.equal(await readNotes(async()=>{throw Error("Local vision incomplete response rejected: done=true; done_reason=length.")},freshSignal),undefined);
+await assert.rejects(readNotes(async()=>{throw Error("Local vision response model mismatch")},freshSignal),/model mismatch/);
+await assert.rejects(readNotes(async()=>observation,AbortSignal.abort()));
+assert.equal(stillInvalid({at:now,reason:"invalid image notes",model:"different"},now),false);
 const tomorrow=now+86400000;
 const firstNewShop=evidence.filter(x=>x.code==="01").map(x=>({...x,at:tomorrow}));
 assert.deepEqual(fit(firstNewShop,tomorrow).profiles,{});
@@ -84,11 +99,26 @@ assert.ok(copyFit(model,"防晒",observation)>copyFit(model,"防晒",{...observa
 const indexTemp=fs.mkdtempSync(path.join(os.tmpdir(),"study-index-"));
 try{
  const dirs=[path.join(indexTemp,"main"),path.join(indexTemp,"spare")];
- storeIndex(fit([...carried,...firstNewShop],tomorrow),dirs);
- assert.deepEqual(loadIndex(dirs,now+14*86400000+1).profiles,{});
  storeIndex(model,dirs);
+ assert.equal(loadIndex(dirs,now),undefined);
+ const {pairedEvidence,verifiedProfiles}=await import("../dist/src/autolist/shop-study-benefit.js");
+ assert.equal(pairedEvidence([1,1,1]).passed,false);
+ assert.equal(pairedEvidence(Array(10).fill(1),14).passed,true);
+ assert.deepEqual(verifiedProfiles(evidence,now).index.profiles,{});
+ const cross=Array.from({length:84},(_,i)=>({...evidence[0],image:(i+1).toString(16).padStart(64,"0"),
+   code:String(1+i%12).padStart(2,"0"),id:String(8000000000000000000n+BigInt(i)),name:i<24?"防晒":"颈椎",
+   study:i<24?observation:{...observation,style:"纯色棚拍",setting:"居家",cue:"单品展示",layout:"左文右图"}}));
+ const verified=verifiedProfiles(cross,tomorrow).index;
+ assert.equal(verified.profiles["日晒防护"].style,"生活实景");
+ assert.equal(verified.profiles["日晒防护"].headline,0);
+ assert.equal(verified.profiles["颈肩"],undefined);
+ const onlySales=cross.map(r=>({...r,signals:{cardOrders:4}}));
+ assert.deepEqual(verifiedProfiles(onlySales,tomorrow).index.profiles,{});
+ assert.deepEqual(verifiedProfiles(cross.map(r=>({...r,image:"b".repeat(64)})),tomorrow).index.profiles,{});
+ storeIndex(verified,dirs);
+ assert.deepEqual(loadIndex(dirs,now+14*86400000+1).profiles,{});
  fs.writeFileSync(path.join(dirs[0],"index.json"),"bad");
- assert.deepEqual(loadIndex(dirs,now),model);
+ assert.deepEqual(loadIndex(dirs,tomorrow),verified);
  fs.writeFileSync(path.join(dirs[1],"index.json"),"{}");
  assert.equal(loadIndex(dirs,now),undefined);
 }finally{fs.rmSync(indexTemp,{recursive:true,force:true})}

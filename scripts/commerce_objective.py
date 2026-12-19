@@ -56,11 +56,30 @@ def balance(rows):
             quota = max(8, len(rows) * 0.08)
             strength = max(0.45, min(1.0, (quota / groups[row["group"]]) ** 0.4))
         factors = []
-        for value, counts in zip(row["y"], labels):
+        revisit = row.get("revisit", [])
+        verified = row.get("teacherFocus", [])
+        for subset in [revisit, verified]:
+            if len(set(subset)) != len(subset) or any(type(k) is not int or k < 0 or k >= len(labels) for k in subset):
+                raise ValueError("Invalid training focus")
+        for i, (value, counts) in enumerate(zip(row["y"], labels)):
             factor = (max(counts.values()) / counts[value]) ** 0.25
-            factors.append(strength * min(factor, 1.5))
+            # The same error cannot stack two bonuses. No teacher-supplied labels.
+            bonus = 1.5 if i in verified else 1.3 if i in revisit else 1.0
+            factors.append(min(3.0, strength * min(factor, 1.5) * bonus))
         result.append(factors)
     return result
+
+
+def panel(rows, limit):
+    # Keep a random half for calibration. The input has been shuffled deterministically.
+    marked = [r for r in rows if r.get("teacherFocus")]
+    if len(marked) > limit:
+        raise ValueError("Cannot omit a correction")
+    sold = sorted((r for r in rows if r["weight"] > 1 and not r.get("teacherFocus")),
+                  key=lambda r: -r["weight"])[:max(0, limit // 2 - len(marked))]
+    selected = marked + sold
+    chosen = {r["image"] for r in selected}
+    return (selected + [r for r in rows if r["image"] not in chosen])[:limit]
 
 
 def diagnostics(rows, outputs):

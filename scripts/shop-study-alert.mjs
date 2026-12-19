@@ -21,7 +21,13 @@ const reasons=new Map([
   ["image rate limited","平台限制了图片请求，请确认限制解除后再处理。"],
   ["login required","学习专用窗口需要重新登录，请在电脑上完成登录。"]
 ]);
+const teacherReasons=new Set(["platform-hold","login-or-editor"]);
 export function messageFor(h){
+  if(h?.kind==="teacher"&&teacherReasons.has(h.reason)&&Number.isSafeInteger(h.at)){
+    const detail=h.reason==="platform-hold"?"出现验证、限流或弹窗提示，请按平台提示处理。":"请检查专用窗口的登录和输入框状态。";
+    return ["DeepSeek 主图评审已暂停",new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}),
+      detail,"本机学习继续，未获评审的专项权重不能上线。请保留原话题，不要重复发送问题或在飞书发送密码和验证码。"].join("\n");
+  }
   if(!/^(0[1-9]|1\d|20)$/.test(h?.code)||!Object.hasOwn(types,h.kind)||!Number.isSafeInteger(h.at)||!reasons.has(h.reason))return;
   const time=new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,reasons.get(h.reason),
@@ -88,6 +94,16 @@ export function deliveryStatus(dir=root){
     attempts:r.attempts??0,at:r.at,retryAt:r.retryAt};
 }
 const inFlight=new Set();
+export async function teacherNotice(dir,jobs,send=deliver,now=Date.now()){
+  const job=jobs.find(j=>j.phase==="held"&&teacherReasons.has(j.reason)&&Number.isSafeInteger(j.heldAt));
+  if(!job)return "none";
+  const event={kind:"teacher",code:"web",at:job.heldAt,reason:job.reason};
+  const location=path.join(dir,"teacher");
+  fs.mkdirSync(location,{recursive:true,mode:0o700});
+  const file=path.join(location,"hold");
+  if(!fs.existsSync(file)||eventId(read(file))!==eventId(event))atomicWriteJson(file,event);
+  return notifyHold(location,send,now);
+}
 export async function notifyHold(dir=root,send=deliver,now=Date.now()){
   const file=path.join(dir,"hold");
   if(!fs.existsSync(file))return "none";

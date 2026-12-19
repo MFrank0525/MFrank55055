@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
+import {requestPower} from "./commerce-awake.mjs";
 import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
@@ -73,17 +74,32 @@ export async function pendingNotice(dir,send=async()=> (await import("./shop-stu
   return runStage(dir,"alert",send);
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)){
-  const service=path.join(os.homedir(),"MFrank55055-commerce");
+async function scheduledPass(service){
   // Relay a pending hold even if the browser or local model modules fail to initialize.
   await pendingNotice(service);
   // Manual read-only batches and the scheduled teacher must not operate in parallel.
-  const {active}=await import("./shop-study-collect.mjs");
-  if(active())process.exit(0);
+  const {active,background}=await import("./shop-study-collect.mjs");
+  if(active())return;
   // Isolate Chrome failures and missing browser dependencies from local learning.
   try {
-    const {webTick}=await import("./scene-web.mjs");
-    await webTick(library);
+    const {webTick,webJobs}=await import("./scene-web.mjs");
+    const {teacherNotice}=await import("./shop-study-alert.mjs");
+    const teacher=await runStage(service,"teacher",async()=>background(async signal=>{
+      if(!fs.existsSync(path.join(library,"web-teacher/pause"))){
+        try{(await import("./commerce-teacher.mjs")).prepareTeacher()}
+        catch{console.warn("Local teacher evidence deferred.")}
+      }
+      signal.throwIfAborted();
+      const status=await webTick(library,undefined,signal);
+      if(status==="held")await teacherNotice(service,webJobs(library));
+      return status;
+    },120000));
+    // Keep the response window short. Only a small, serial cover batch fits between two web reads.
+    if(["restored","waiting","settling"].includes(teacher)){
+      await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick({short:true}));
+      (await import("./commerce-report.mjs")).writeReport();
+      return;
+    }
   } catch {
     console.warn("DeepSeek teacher unavailable. Local learning continues.");
   }
@@ -100,6 +116,15 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   }catch(error){
     console.warn("Scene learning deferred",String(error).slice(0,180));
   }
-  await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick());
-  await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick());
+  const study=await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick());
+  const offline=["complete","hold","backoff","login required","retry"].includes(study);
+  if(offline)await runStage(service,"local",async()=> (await import("./shop-study-worker.mjs")).reviewIdle());
+  await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick({offline,study}));
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  const service=path.join(os.homedir(),"MFrank55055-commerce");
+  await requestPower(service,"work");
+  try{await scheduledPass(service)}
+  finally{await requestPower(service,"gap")}
 }

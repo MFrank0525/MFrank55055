@@ -18,7 +18,7 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten
 from weight_audit import snapshot, fingerprint, measure
-from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss
+from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss, panel
 
 core = runpy.run_path(str(Path(__file__).with_name("scene-lora.py")))
 ROOT = core["ROOT"] / "commerce"
@@ -146,6 +146,17 @@ def load(model, folder):
     return report
 
 
+def choices(model, task, products):
+    model.eval()
+    answers = []
+    for product in products:
+        scores = task.scores(model, *task.sample(product))
+        if not np.isfinite(np.asarray(scores)).all():
+            raise ValueError("Non-finite scores")
+        answers.append(mx.argmax(scores, axis=1).tolist())
+    return answers
+
+
 def train(folder, model, task, data):
     valid = data["holdout"]
     baseline, before = task.grade(model, valid)
@@ -217,7 +228,7 @@ def train(folder, model, task, data):
         raise ValueError("Incomplete training pass")
     proof = measure(initial, snapshot(model), core["SCALE"])
     z, after = task.grade(model, valid)
-    diagnostic = rows[:min(64 if task.focused else 32,len(rows))]
+    diagnostic = panel(rows, 64 if task.focused else 32)
     train_z, _ = task.grade(model, diagnostic)
     errors = (train_z.argmax(-1) != np.array([r["y"] for r in diagnostic])).mean(axis=0)
     weight = folder / "adapter.safetensors"
@@ -225,7 +236,10 @@ def train(folder, model, task, data):
         temp = Path(tmp) / weight.name
         mx.save_safetensors(str(temp), dict(tree_flatten(model.trainable_parameters())))
         os.replace(temp, weight)
-    checks = diagnostics(diagnostic, train_z.argmax(-1).tolist())
+    predicted = train_z.argmax(-1).tolist()
+    checks = diagnostics(diagnostic, predicted)
+    checks["panel"] = "named-v2"
+    checks["trainAnswers"] = [dict(image=row["image"], prediction=guess) for row, guess in zip(diagnostic, predicted)]
     runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
     runtime["python"] = ".".join(map(str, sys.version_info[:3]))
     report = dict(**BINDING, **proof, runtime=runtime, method=data.get("method"), diagnostics=checks, key=data["key"], adapter=sha(weight), parent=parent,
@@ -234,6 +248,8 @@ def train(folder, model, task, data):
                   logitDelta=float(np.max(np.abs(z-initial_scores))), baseline=baseline.argmax(-1).tolist(),
                   reference=reference, predictions=z.argmax(-1).tolist(), trainError=errors.tolist(),
                   scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    if settings.get("priorProducts"):
+        report["priorAnswers"] = choices(model, task, settings["priorProducts"])
     write(folder / "report.json", report)
     print("holdout after", after, "changed", proof["changed"], flush=True)
 
@@ -264,6 +280,11 @@ def replay(folder, model, task, data):
     proof = dict(base=BASE, key=data["key"], adapter=report["adapter"], final=report["final"],
                  initial=recheck["initial"], changed=recheck["changed"], effective=recheck["effective"],
                  predictions=len(z), after=val, scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    products = read(folder / "settings.json").get("priorProducts")
+    if products:
+        if choices(model, task, products) != report["priorAnswers"]:
+            raise ValueError("Historical correction test changed after reload")
+        proof["priorCount"] = len(products)
     write(folder / "replay.json", proof)
     print("verified independent reload", len(z), flush=True)
 
@@ -280,14 +301,19 @@ def main():
         train(folder, model, task, data)
     elif mode == "replay":
         replay(folder, model, task, data)
-    elif mode == "predict":
+    elif mode in ("predict", "compare"):
+        products = json.load(sys.stdin)
+        if (not isinstance(products, list) or not 0 < len(products) <= 128 or
+                any(not isinstance(p, str) or not p.strip() for p in products)):
+            raise ValueError("Invalid product batch")
+        # Only names come in on stdin. Targets stay outside the inference process.
+        output = dict(baseline=choices(model, task, products)) if mode == "compare" else {}
         core["attach"](model)
         report = load(model, folder)
-        products = json.load(sys.stdin)
-        if not 0 < len(products) <= 50:
-            raise ValueError("Prediction count")
-        output = [mx.argmax(task.scores(model, *task.sample(p)), axis=1).tolist() for p in products]
-        print(json.dumps(dict(adapter=report["adapter"], decisions=output)), flush=True)
+        if sha(folder / "dataset.json") != report["dataset"]:
+            raise ValueError("Changed task definition")
+        output.update(adapter=report["adapter"], decisions=choices(model, task, products))
+        print(json.dumps(output), flush=True)
     else:
         raise ValueError("Unknown operation")
 

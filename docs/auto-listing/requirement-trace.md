@@ -1090,3 +1090,12 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | 验证事件经上架项目飞书原会话提醒，原店复核再续跑 | shop-study-alert、shop-study-review | 原消息与会话只读核对，模拟投递、重试和去重，02 店实际恢复 | verified |
 
 通过指实现及所列验证。飞书真实送达以首次新事件的接口回执为准，未制造验证。专项准入和实际转化效果另行按后续新样本检验。
+
+## 2026-12-19 空闲自主补学与独立评判
+
+| 需求 | 实现 | 验证 | 状态 |
+| --- | --- | --- | --- |
+| 接电时沿用本机任务，空闲复读存档、隔离异常和补练错项 | commerce-awake、shop-study-worker、commerce-practice | test-commerce-autonomy、test-shop-study-review、空闲补入 37 张训练图及 05 店原进度恢复 | verified |
+| 独立核对每轮更新和备份复现 | commerce-self-check、audit-commerce-learning | 第 10 轮本机仅用备份复测 32 张，另有损坏与过期测试 | verified |
+| 老师盲评，纠偏只能回到已复核训练项，禁止测试泄漏 | commerce-teacher、scene-web、commerce-practice | test-commerce-teacher、固定话题五品类真实回执、独立复算一项训练纠偏及六项拒绝 | verified |
+| 跨店复验、封存后新商品对照、退步退出 | shop-study-benefit、commerce-forward、commerce-bridge | test-shop-study、test-commerce-forward、test-commerce-training，真实证据不足的旧经验退出 | verified |
