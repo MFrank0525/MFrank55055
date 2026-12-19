@@ -1,3 +1,4 @@
+import { beforeShopStep } from "../../browser/analysis-pace.js";
 import { pressDoudianEscape, assertDoudianAccess } from "../../browser/doudian-access-action.js";
 import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
@@ -161,6 +162,7 @@ async function confirmDoudianLoginRequired(page: Page): Promise<boolean> {
   if (!(await isDoudianLoginRequired(page))) {
     return false;
   }
+  await beforeShopStep(page);
   await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000).catch(rethrowDoudianHold);
   await page.waitForTimeout(1500);
   return isDoudianLoginRequired(page);
@@ -215,6 +217,7 @@ async function dismissKnownShopSwitchInformationalOverlay(page: Page): Promise<b
   if (!closeControl) {
     throw new Error("Known Doudian shop-switch informational overlay has no controlled close action.");
   }
+  await beforeShopStep(page);
   await closeControl.click({ timeout: 3000 });
   await page.waitForTimeout(300);
   const remainedVisible = await visibleRoots.count().then((count) => count > 0).catch(() => false);
@@ -255,11 +258,13 @@ async function clickTopRightShopMenu(page: Page): Promise<boolean> {
       .locator(".headerShopName, [class*='headerShopName'], [class*='userName']")
       .filter({ hasText: /店/, visible: true });
     if (await headerShopMenu.count()) {
+      await beforeShopStep(page);
       await headerShopMenu.first().click({ timeout: 3000 });
       await page.waitForTimeout(700 + attempt * 250);
       return menuVisible();
     }
 
+    await beforeShopStep(page);
     const clicked = await page.evaluate(() => {
       const normalize = (value: string): string => value.replace(/\s+/g, "").trim();
       const candidates = Array.from(document.querySelectorAll("body *"))
@@ -374,6 +379,7 @@ async function waitForTopRightShopMenuLoadingToSettle(page: Page, timeoutMs = 80
 }
 
 async function clickVisibleActionText(page: Page, text: string): Promise<boolean> {
+  await beforeShopStep(page);
   const clicked = await page.evaluate((targetText) => {
     const normalize = (value: string): string => value.replace(/\s+/g, "").trim();
     const target = normalize(targetText);
@@ -443,11 +449,13 @@ async function clickShopSwitchEntry(page: Page): Promise<boolean> {
     if (!(await entry.isVisible().catch(() => false))) {
       continue;
     }
+    await beforeShopStep(page);
     await entry.click({ timeout: 3000 });
     await page.waitForTimeout(900);
     return true;
   }
 
+  await beforeShopStep(page);
   const clicked = await page.evaluate(() => {
     const normalize = (value: string): string => value.replace(/\s+/g, "").trim();
     const target = normalize("切换组织/店铺");
@@ -528,6 +536,7 @@ async function recoverTransientShopSwitchError(page: Page): Promise<boolean> {
     }
 
     logWarn(`Doudian shop switch returned a transient platform error; clicking scoped retry (${attempt + 1}/2)`);
+    await beforeShopStep(page);
     const retryClicked = await errorDialog
       .getByRole("button", { name: "重试", exact: true })
       .click({ timeout: 3000 })
@@ -737,6 +746,7 @@ async function selectShopFromDialogExact(page: Page, expectedShopName: string): 
         })
         .catch(() => {});
       await page.waitForTimeout(350);
+      await beforeShopStep(page);
       const domClicked = await card
         .evaluate((nameNode) => {
           (nameNode as HTMLElement).click();
@@ -755,6 +765,7 @@ async function selectShopFromDialogExact(page: Page, expectedShopName: string): 
           return true;
         }
       }
+      await beforeShopStep(page);
       const textClicked = await card
         .click({ timeout: 2000 })
         .then(() => true)
@@ -794,6 +805,7 @@ async function selectShopFromDialogExact(page: Page, expectedShopName: string): 
 }
 
 async function selectShopFromDialogByVisibleText(page: Page, expectedShopName: string): Promise<boolean> {
+  await beforeShopStep(page);
   const clicked = await page.evaluate((targetName) => {
     const normalize = (value: string): string => String(value || "").replace(/^\d+/, "").replace(/\s+/g, "").trim();
     const target = normalize(targetName);
@@ -933,6 +945,7 @@ export async function selectShopFromDialog(page: Page, expectedShopName: string)
     if (await selectShopFromDialogByVisibleText(page, expectedShopName)) {
       return true;
     }
+    await beforeShopStep(page);
     const candidate = await page.evaluate((target) => {
       const normalize = (value: string): string => value.replace(/^\d+/, "").replace(/\s+/g, "").trim();
       const modal = Array.from(document.querySelectorAll("body *"))
@@ -1056,6 +1069,7 @@ export async function selectShopFromDialog(page: Page, expectedShopName: string)
       if (!dialogStillVisible) {
         return true;
       }
+      await beforeShopStep(page);
       await page.keyboard.press("Enter").catch(() => {});
       await page.waitForTimeout(1200);
       if (!(await waitForChooseShopDialog(page))) {
@@ -1105,6 +1119,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         );
       }
       await page.waitForLoadState("domcontentloaded").catch(() => {});
+      await beforeShopStep(page);
       await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(rethrowDoudianHold);
       await waitForTopRightShopMenuAnchor(page, 10000 + attempt * 2000).catch(() => false);
       const verificationMenuOpened = await clickTopRightShopMenu(page).catch(() => false);
@@ -1126,6 +1141,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
     }
     const anchorReady = await waitForTopRightShopMenuAnchor(page, 10000 + attempt * 3000);
     if (!anchorReady) {
+      await beforeShopStep(page);
       await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000 + attempt * 1500).catch(rethrowDoudianHold);
       await waitForTopRightShopMenuAnchor(page, 8000 + attempt * 2000).catch(() => false);
     }
@@ -1138,6 +1154,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         );
       }
       if (attempt < 2) {
+        await beforeShopStep(page);
         await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
         await pressDoudianEscape(page);
         await page.waitForTimeout(1000);
@@ -1163,6 +1180,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
     }
     if (initialSwitchDecision.action === "retry_menu" && attempt < 2) {
       await pressDoudianEscape(page);
+      await beforeShopStep(page);
       await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
       await page.waitForTimeout(1000);
       continue;
@@ -1181,6 +1199,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         if (recovery === "throw") throw error;
         if (recovery === "retry_menu") {
           await pressDoudianEscape(page);
+          await beforeShopStep(page);
           await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
           continue;
         }
@@ -1225,6 +1244,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
       await savePageScreenshot(page, runtimeDir, `shop-switch-dialog-loading-${attempt + 1}.png`).catch(() => "");
       if (attempt < 2) {
         logWarn(`shop chooser remained loading; retrying from canonical page (${attempt + 1}/3)`);
+        await beforeShopStep(page);
         await gotoWithTolerance(page, PLATFORM_SPU_URL, 7000 + attempt * 1500).catch(rethrowDoudianHold);
         await page.waitForLoadState("domcontentloaded").catch(() => {});
         await page.waitForTimeout(1000 + attempt * 500);
@@ -1275,6 +1295,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
         `shop chooser vanished before target verification; retrying from canonical page (${attempt + 1}/3)`
       );
       await page.waitForLoadState("domcontentloaded").catch(() => {});
+      await beforeShopStep(page);
       await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
       await page.waitForTimeout(1000 + attempt * 500);
       await pressDoudianEscape(page);
@@ -1310,6 +1331,7 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
       await pressDoudianEscape(page);
     }
     lastActual = currentAfter || "";
+    await beforeShopStep(page);
     await gotoWithTolerance(page, PLATFORM_SPU_URL, 3000).catch(rethrowDoudianHold);
     await page.waitForTimeout(1000);
     await pressDoudianEscape(page);

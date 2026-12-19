@@ -1,3 +1,4 @@
+import { copyFit,type Index } from "./shop-study-rules.js";
 import crypto from "node:crypto";
 import { parseMainImageCandidateText, parseSelectedMainImageCopy, formatSelectedMainImageCopy, FIXED_AUTHENTICITY_COPY, type ParsedMainImageCopy } from "./selling-point-rules.js";
 
@@ -91,6 +92,8 @@ function differenceScore(candidate: ParsedMainImageCopy, previous: ParsedMainIma
 
 export function selectRotatingMainImageCopy(input: MainImageCopyCandidateInput & {
   recordId: string;
+  study?: Index;
+  product?: string;
   history?: MainImageCopyRecordHistory;
   additionalPreviouslyUsedSellingPointTexts?: string[];
 }): RotatingMainImageCopySelection {
@@ -124,6 +127,7 @@ export function selectRotatingMainImageCopy(input: MainImageCopyCandidateInput &
         sellingPointText,
         selectionDigest: digestSelectedMainImageCopy(sellingPointText),
         parsed: { headline, subtitle, sellingPoints },
+        preference: copyFit(input.study,input.product||"",{headline,subtitle,points:sellingPoints}),
         order: digest(`${input.recordId}\n${candidateDigest}\n${sellingPointText}`)
       };
     })
@@ -131,7 +135,8 @@ export function selectRotatingMainImageCopy(input: MainImageCopyCandidateInput &
   const exhausted = all.every((candidate) => used.has(candidate.selectionDigest));
   const available = exhausted ? all : all.filter((candidate) => !used.has(candidate.selectionDigest));
   available.sort((left, right) =>
-    differenceScore(right.parsed, previous) - differenceScore(left.parsed, previous) || left.order.localeCompare(right.order)
+    differenceScore(right.parsed, previous) - differenceScore(left.parsed, previous) ||
+    right.preference - left.preference || left.order.localeCompare(right.order)
   );
   const selected = available[0];
   return {

@@ -1,3 +1,4 @@
+import { loadIndex } from "../autolist/shop-study-store-action.js";
 import fs from "node:fs";
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import path from "node:path";
@@ -204,9 +205,11 @@ async function main(): Promise<void> {
   }
   const canonicalByRecordId = new Map(canonicalRecords.map((record) => [record.recordId, record]));
   const selectedThisRefresh: string[] = [];
+  const study = args.preserveMainImageCopy ? undefined : loadIndex();
   const allRecords = rawRecords.map((record) => {
     const canonical = canonicalByRecordId.get(record.recordId);
     const normalized = normalizeFeishuProductRecord(record, config, {
+      study,
       selectionHistory: selectionHistory.records[record.recordId],
       additionalPreviouslyUsedSellingPointTexts: [
         ...selectedThisRefresh,

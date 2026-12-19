@@ -1,3 +1,4 @@
+import { beforeShopStep } from "./analysis-pace.js";
 import type { BrowserContext, Page } from "playwright";
 import { doudianHoldMessage, visibleDoudianHold, type AccessHold } from "./doudian-access-rules.js";
 
@@ -59,5 +60,6 @@ export async function assertDoudianWorkspace(context: BrowserContext): Promise<v
 
 export async function pressDoudianEscape(page: Page): Promise<void> {
   await assertDoudianAccess(page);
+  await beforeShopStep(page);
   await page.keyboard.press("Escape").catch(() => {});
 }

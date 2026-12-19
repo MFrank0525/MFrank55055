@@ -1,3 +1,5 @@
+import { advice } from "./shop-study-rules.js";
+import { loadIndex } from "./shop-study-store-action.js";
 import { queueQuestion } from "./scene-web-queue.js";
 import {adapterCandidates} from "./scene-release.js";
 import { trialExample, type Trial } from "./scene-experience.js";
@@ -496,6 +498,7 @@ async function planScenes(options: {
     try {rank=loadRanker(root, LOCAL_QWEN_SCENE_PLANNER_VERSION, ranker);}
     catch(error){ranker=undefined;console.warn("Using base ranking:",String(error));}
     const memory = recall(root, task, LOCAL_QWEN_SCENE_PLANNER_VERSION);
+    const shopHint = root===library && !options.simulateOnly ? advice(loadIndex(),productName) : "";
     const call = (prompt: string, format: object, think: boolean) => callLocalQwen({
       promptText: prompt, format, think, model, host: requireLocalOllamaHost(options.host || process.env.OLLAMA_HOST),
       timeoutMs: 10 * 60_000
@@ -512,7 +515,7 @@ async function planScenes(options: {
       const missing = SCENE_LOCATION_CONCEPTS.filter(location => !covered.has(location));
       const locations = missing.length >= 5 ? missing : SCENE_LOCATION_CONCEPTS;
       const previous = Object.values(pool).map(s => s.consumerMoment);
-      const request = [promptText, memory, round===2?experience?.text:"", directions[round] || "纠错补选：优先补充缺少的地点和明显的购买动机。",
+      const request = [promptText, memory, round===2?shopHint:"", round===2?experience?.text:"", directions[round] || "纠错补选：优先补充缺少的地点和明显的购买动机。",
         "本轮仅从以下地点选择五个不同类别：" + locations.join("、"),
         "不要重复这些活动：" + JSON.stringify(previous),
         "互动必须是对环境诱因的自然反应，删除需求标签后，动作和环境仍要能解释购买时机。只写相机能拍到的细节，借衣角、光影等间接表现风和日照，禁止用肉眼看见气流或紫外线。不能只靠准备、希望、感受、期待等心理描述。车辆须已停稳，不能让驾驶人分心。每条都要符合：" + sceneDemandBrief(task),

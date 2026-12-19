@@ -1,3 +1,4 @@
+import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import fs from "node:fs";
 import {fileURLToPath} from "node:url";
 import {verifiedListener} from "../dist/src/browser/launch.js";
@@ -90,7 +91,7 @@ export async function restoreTopic(page,url){
       throw Error("topic-not-unique");
   };
   await check();
-  await page.waitForTimeout(1600);
+  await waitForAnalysis(page);
   await check();
   await entry.click({timeout:4000});
   await page.waitForURL(url,{timeout:10000});
@@ -109,10 +110,10 @@ export async function submit(page,url,prompt,expected,beforeSend){
     if(await input.inputValue()!==draft)throw Error("draft-changed");
   };
   await check("");
-  await page.waitForTimeout(1500);
+  await waitForAnalysis(page);
   await check("");
   await input.fill(prompt,{timeout:5000});
-  await page.waitForTimeout(3500);
+  await waitForAnalysis(page);
   await check(prompt);
   if(page.url()!==url)throw Error("wrong-topic");
   beforeSend();

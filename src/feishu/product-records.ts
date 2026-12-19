@@ -234,6 +234,7 @@ export function normalizeFeishuProductRecord(
   record: FeishuBitableRecord,
   config: FeishuBitableConfig,
   options: {
+    study?: import("../autolist/shop-study-rules.js").Index;
     selectionHistory?: MainImageCopyRecordHistory;
     additionalPreviouslyUsedSellingPointTexts?: string[];
     lockedMainImageCopyRecord?: Pick<FeishuProductRecord,
@@ -259,6 +260,8 @@ export function normalizeFeishuProductRecord(
       subtitleCandidateText: mainImageSubtitleCandidateText,
       sellingPointCandidateText: mainImageSellingPointCandidateText,
       history: options.selectionHistory,
+      study: options.study,
+      product: extractText(field("userCognitionName")) || extractText(field("genericName")),
       additionalPreviouslyUsedSellingPointTexts: options.additionalPreviouslyUsedSellingPointTexts
     }).sellingPointText;
   } catch (error) {

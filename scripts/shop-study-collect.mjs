@@ -1,0 +1,97 @@
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
+import {library,digest} from "../dist/src/autolist/scene-learning.js";
+import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import {chinaDay} from "../dist/src/autolist/shop-study-rules.js";
+import {inShop,collectListings} from "./shop-study-browser.mjs";
+import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
+import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
+
+export const root=path.join(os.homedir(),"MFrank55055-commerce");
+export const vault=path.join(os.homedir(),"MFrank55055-commerce-vault");
+export const read=f=>JSON.parse(fs.readFileSync(f,"utf8"));
+export function busy(base=root,scene=library,control="data/auto-listing/control"){
+  try{
+    const job=path.join(control,"auto-listing-controller-job.json");
+    return fs.existsSync(path.join(base,"pause"))||modelBusy(scene,120000)||
+      fs.existsSync(path.join(control,"doudian-browser-owner.json"))||
+      (fs.existsSync(job)&&!["completed","failed","cancelled"].includes(read(job).status));
+  }catch{return true}
+}
+
+export function active(){
+  try{
+    const {pid}=read(path.join(root,"worker.lock"));
+    if(!Number.isSafeInteger(pid)||pid<1)return true;
+    process.kill(pid,0);
+    return true;
+  }catch(e){return !["ENOENT","ESRCH"].includes(e.code)}
+}
+export async function background(action,ms=480000){
+  if(busy())return "busy";
+  for(const dir of [root,vault])fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const leaseFile=path.join(root,"worker.lock");
+  try{ acquireBrowserProfileLease({leaseFile}) }catch{return "busy"}
+  const controller=new AbortController();
+  const timer=setInterval(()=>{if(busy())controller.abort()},250);
+  const timeout=setTimeout(()=>controller.abort(),ms);
+  try{
+    if(busy())return "busy";
+    const result=await action(controller.signal);
+    return controller.signal.aborted?"yielded":result;
+  }catch(err){
+    if(controller.signal.aborted)return "yielded";
+    throw err;
+  }finally{clearInterval(timer);clearTimeout(timeout);releaseBrowserProfileLease({leaseFile})}
+}
+
+export function save(rel,data){
+  const hash=digest(JSON.stringify(data));
+  const sealed={hash,data};
+  for(const dir of [vault,root]){
+    const file=path.join(dir,rel);
+    if(fs.existsSync(file)){
+      const prior=read(file);
+      if(prior.hash!==digest(JSON.stringify(prior.data)))throw Error("damaged prior snapshot");
+      if(prior.hash===hash)continue;
+      const history=path.join(dir,"versions",prior.hash+".json");
+      if(!fs.existsSync(history))atomicWriteJson(history,prior);
+    }
+    atomicWriteJson(file,sealed);
+  }
+}
+export function load(rel){
+  for(const dir of [root,vault]){
+    try{const s=read(path.join(dir,rel));if(s.hash===digest(JSON.stringify(s.data)))return s.data}catch{}
+  }
+}
+export const snapshotPath=(kind,code,at=Date.now())=>path.join(kind,chinaDay(at),code+".json");
+const safeError=error=>{
+  const m=String(error.message||error);
+  return doudianHoldIn(m)||(/login required|登录|扫码/i.test(m)?"login required":
+    /timeout/i.test(m)?"timeout "+(String(error.stack).match(/shop-study-[a-z]+\.mjs:\d+/)?.[0]||""):m.split("\n")[0].replace(/https?:\S+/g,"[page]").slice(0,110));
+};
+export async function captureStore(state,signal){
+  const shop=SHOP_SPECS.find(s=>s.shopCode===state.code);
+  const kind=state.phase;
+  if(!shop||!["catalog","compass"].includes(kind))throw Error("invalid study step");
+  const capture=kind==="catalog"?collectListings:(await import("./shop-study-compass.mjs")).collectCompass;
+  const data=await inShop(shop,signal,page=>capture(page,shop,signal));
+  signal.throwIfAborted();
+  if(chinaDay(data.at)!==chinaDay(Date.now())||data.code!==state.code)throw Error("capture identity changed");
+  for(const prior of state.completed){
+    if(load(snapshotPath(kind,prior.code,prior.at))?.shop===data.shop)throw Error("duplicate shop");
+  }
+  save(snapshotPath(kind,state.code,data.at),data);
+  return data;
+}
+export function recordFailure(state,error){
+  const reason=safeError(error);
+  const hold=doudianHoldIn(reason)||reason==="login required";
+  const result={kind:state.phase,code:state.code,reason,at:Date.now(),next:Date.now()+15*60000};
+  atomicWriteJson(path.join(root,hold?"hold":"ordered-retry.json"),result);
+  return hold?"hold":"retry";
+}

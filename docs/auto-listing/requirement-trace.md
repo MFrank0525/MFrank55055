@@ -1063,3 +1063,16 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | 完成后仅清理同批次的临时续跑指令 | 运行文件生命周期、监督器 | 批次和完成状态隔离测试 | verified |
 
 已逐个复核 20 个不同店铺、20 个水印和全部发布回执。收尾后再次预演续跑返回批次已完成，没有待处理商品。切换菜单的改动通过了规则及模拟测试，未对已完成商品再次执行真实发布。
+
+## 2026-12-19 店铺真实主图持续学习
+
+| 需求 | 实现 | 验证 | 状态 |
+| --- | --- | --- | --- |
+| 与 20 店上架顺序完全一致，本店处理完方可换店 | shop-study-rules、shop-study-worker | test-shop-study 逐店和跨日回归，最近上架计划逐项核对，01 店正式启动 | verified |
+| 每店销量前 200 和近期上架，复核商品和真实主图 | shop-study-browser | 实店时间与销量双排序、虚拟表格回读及重复记录拒绝 | verified |
+| 优先电商罗盘近七日的成交与明确来源，区分老品重上 | shop-study-compass | 实店商品卡和流量渠道核对，跨店、期间、图片不符和非投放口径回归 | verified |
+| 风格、主副标题、卖点和场景供后续生产参考 | shop-study-learn、shop-study-store-action、主图轮换与千问场景模块 | 本地千问实图识别和原图抽验，经验准入、去重和同分选择测试 | verified |
+| 持续学习，生产优先，换底模后能恢复 | scene-worker、shop-study-backup | 备份与空目录恢复校验，暂停、原店续跑、主索引损坏回退测试 | verified |
+| 网页分析按 3 到 5 秒随机间隔串行进行 | analysis-pace、学习窗口及 DeepSeek 操作 | 取值范围、实店读取和本地页面回归 | verified |
+
+验证状态针对实现与实测样本。20 店实际进度以本机有序回执为准，未轮到的店不记作完成。
