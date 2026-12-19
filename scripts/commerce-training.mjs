@@ -1,0 +1,208 @@
+import fs from "node:fs";
+import path from "node:path";
+import {createHash} from "node:crypto";
+import {spawn} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {setTimeout as delay} from "node:timers/promises";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import {library,digest} from "../dist/src/autolist/scene-learning.js";
+import {root,vault,load,save,read,active,background,busy} from "./shop-study-collect.mjs";
+import {reviewKey} from "./shop-study-quality.mjs";
+import {validatedStudy} from "./shop-study-validate.mjs";
+import {orderedReports} from "./shop-study-learn.mjs";
+import {reviewDeployment,currentUse} from "./commerce-deployment.mjs";
+import {planTraining,partitionHistory,cohorts,expirePerformance,refreshEvidence} from "./commerce-curriculum.mjs";
+import {checkTensors} from "./commerce-tensor-audit.mjs";
+import {inventory,receipt} from "./commerce-audit.mjs";
+import {protect,ensureWeights} from "./shop-study-backup.mjs";
+import {makeSet,needsTraining,evaluate,fields,base,schema} from "./commerce-training-rules.mjs";
+
+const home=path.dirname(library);
+export const store=path.join(home,"commerce");
+const python=path.join(home,"venv/bin/python");
+const statePath="training/state.json";
+const sum=f=>createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+const valid=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+const paused=()=>fs.existsSync(path.join(library,"pause-training"))||fs.existsSync(path.join(root,"pause-training"));
+export function observations(stores=orderedReports(load("sequence.json"))){
+  const rows=[];
+  for(const shop of stores){
+    if(shop.compass===null)continue;
+    for(const r of shop.rows){
+      const pic=load("lessons/"+digest(r.img.split("/").pop())+".json");
+      if(!pic||!valid(pic.image))continue;
+      const original=load("vision/"+pic.image+".json");
+      if(!original||original.image!==pic.image||JSON.stringify(original.study)!==JSON.stringify(pic.study))continue;
+      rows.push({name:r.name,code:r.code,id:r.id,at:r.at,fresh:r.fresh,signals:r.signals,image:pic.image,study:pic.study});
+    }
+  }
+  return rows;
+}
+export function dataset(){
+  const frozen=load("training/fold.json");
+  if(!frozen&&[root,vault].some(d=>fs.existsSync(path.join(d,"training/fold.json"))))throw Error("Missing frozen split");
+  const prior=load("training/examples.json")??[];
+  const stores=orderedReports(load("sequence.json"));
+  const records=refreshEvidence(prior,observations(stores),stores);
+  if(digest(JSON.stringify(prior))!==digest(JSON.stringify(records)))save("training/examples.json",records);
+  const now=Date.now();
+  const checked=records.flatMap(row=>{
+    const study=validatedStudy(row);
+    return study?[{...expirePerformance(row,now),study,qualityKey:reviewKey(row)}]:[];
+  });
+  const data=makeSet(checked,frozen?.fold);
+  if(!frozen&&needsTraining(data,{})==="ready")save("training/fold.json",{fold:data.fold,schema});
+  return data;
+}
+
+export async function runPython(mode,folder,signal,input,vaultOnly=false){
+  signal.throwIfAborted();
+  if(paused()||busy())throw Error("training paused");
+  fs.mkdirSync(store,{recursive:true,mode:0o700});
+  const proc=spawn(python,["-u","scripts/commerce-lora.py",mode,folder],{
+    stdio:["pipe","pipe","pipe"],timeout:4500000,
+    env:{...process.env,HF_HUB_OFFLINE:"1",PYTHONDONTWRITEBYTECODE:"1",COMMERCE_VAULT_ONLY:vaultOnly?"1":"0",
+      OLLAMA_MODELS:path.join(store,"no-running-model-required")}});
+  const log=fs.openSync(path.join(store,"training.log"),"a",0o600);
+  let out="";
+  proc.stdout.on("data",buf=>{out=(out+buf.toString()).slice(-65536);fs.writeSync(log,buf)});
+  proc.stderr.on("data",buf=>fs.writeSync(log,buf));
+  proc.stdin.on("error",()=>{});
+  proc.stdin.end(input?JSON.stringify(input):"");
+  const cancel=()=>proc.kill("SIGTERM");
+  signal.addEventListener("abort",cancel,{once:true});
+  const poll=setInterval(()=>{if(paused()||busy())cancel()},250);
+  try{
+    const code=await new Promise((resolve,reject)=>{proc.once("error",reject);proc.once("close",resolve)});
+    signal.throwIfAborted();
+    if(code!==0)throw Error(mode+" failed, see private training.log");
+    return out.trim().split("\n").at(-1);
+  }finally{
+    clearInterval(poll);
+    signal.removeEventListener("abort",cancel);
+    fs.closeSync(log);
+  }
+}
+// A platform hold freezes collection. No platform connection is used for offline training.
+function pausedState(){return paused()||busy()}
+function lastState(){return load(statePath)??{}}
+function folderFor(key){
+  if(!valid(key))throw Error("invalid run key");
+  return path.join(store,"runs",key);
+}
+export function verifyReplay(data,folder){
+  const r=read(path.join(folder,"report.json")),v=read(path.join(folder,"replay.json"));
+  if(!valid(r.adapter)||sum(path.join(folder,"adapter.safetensors"))!==r.adapter||
+    sum(path.join(folder,"dataset.json"))!==r.dataset||sum(path.join(folder,"settings.json"))!==r.settings||
+    r.schema!==schema||v.base!==base||v.key!==data.key||v.final!==r.final||v.adapter!==r.adapter||
+    v.predictions!==data.holdout.length||Math.abs(v.after-r.after)>1e-5||r.scoreHash!==v.scoreHash)
+    throw Error("unverified cold reload");
+  const measured=checkTensors(folder,r);
+  if(data.review&&(!measured.recalculated||v.initial!==r.initial||v.changed!==r.changed||
+    !Number.isFinite(v.effective)||Math.abs(v.effective-r.effective)>1e-7))throw Error("Missing independent weight proof");
+  return {r,checks:evaluate(data,r)};
+}
+export function brief(data){
+  return {key:data.key,fold:data.fold,train:data.train.length,holdout:data.holdout.length,
+    review:data.review,method:data.method,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
+    trainGroups:data.trainGroups,holdoutGroups:data.holdoutGroups};
+}
+export async function trainOne(signal){
+  if(pausedState())return "paused";
+  const quality=load("quality-status.json");
+  if(!quality||quality.remaining>0){
+    save("training/pending.json",{status:"reviewing",remaining:quality?.remaining});
+    return "reviewing";
+  }
+  const previous=lastState(),full=dataset();
+  const prior=previous.key?read(path.join(folderFor(previous.key),"dataset.json")):null;
+  const history=path.join(root,"training/history");
+  const batches=(fs.existsSync(history)?fs.readdirSync(history):[]).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>{
+    const run=load("training/history/"+n);
+    if(!run||run.key+".json"!==n)throw Error("Missing historical receipt");
+    const folder=folderFor(run.key);
+    const f=path.join(folder,"dataset.json"),r=read(path.join(folder,"report.json"));
+    if(r.adapter!==run.adapter||r.dataset!==sum(f))throw Error("Prior input mismatch");
+    return read(f);
+  });
+  const data=planTraining(full,prior,partitionHistory(batches));
+  const why=needsTraining(data,previous,prior?.train);
+  if(why!=="ready"){
+    save("training/pending.json",{...brief(data),status:why});
+    return why;
+  }
+  if(previous.failedKey===data.key&&previous.retryAt>Date.now())return "backoff";
+  const folder=folderFor(data.key);
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  const at=Date.now();
+  const parent=currentUse(previous.deployment)?previous.deployment.key:null;
+  const origin=parent?read(path.join(folderFor(parent),"dataset.json")):null;
+  const focus=previous.nextFocus??Object.keys(fields).map(()=>1);
+  const settings={parent,focus};
+  save("training/pending.json",{...brief(data),status:"training",at});
+  const {writeReport}=await import("./commerce-report.mjs");
+  writeReport();
+  try{
+    for(const [name,content] of [["dataset",data],["settings",settings]]){
+      const f=path.join(folder,name+".json");
+      if(fs.existsSync(f)&&JSON.stringify(read(f))!==JSON.stringify(content))throw Error("changed training snapshot");
+      if(!fs.existsSync(f))atomicWriteJson(f,content);
+    }
+    if(!fs.existsSync(path.join(folder,"report.json")))await runPython("train",folder,signal);
+    const report=read(path.join(folder,"report.json"));
+    if(report.parent!==parent||report.adapter===previous.adapter)throw Error("invalid predecessor or repeated weights");
+    await runPython("replay",folder,signal);
+    const {r,checks}=verifyReplay(data,folder);
+    const deployment=reviewDeployment(previous.deployment,{key:data.key,adapter:r.adapter,checks},origin,data,r);
+    const result={...brief(data),at,finished:Date.now(),base,schema,adapter:r.adapter,initial:r.initial,final:r.final,
+      total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
+      steps:r.steps,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
+      parent,focus,diagnostics:r.diagnostics,
+      status:checks.qualified?"qualified":"quarantined",active:deployment.key,deployment,
+      nextFocus:r.trainError.map((v,i)=>1+Math.min(0.5,v/2+(r.diagnostics?.flat[i]?0.1:0)))};
+    atomicWriteJson(path.join(folder,"evaluation.json"),result);
+    signal.throwIfAborted();
+    const manifest=protect(signal);
+    save("training/history/"+data.key+".json",{...result,manifest});
+    save(statePath,{...result,manifest});
+    save("training/pending.json",{...brief(data),status:result.status});
+    return result.status;
+  }catch(error){
+    const interrupted=signal.aborted||pausedState();
+    const attempts=previous.failedKey===data.key?(previous.attempts??0)+1:1;
+    const info={...brief(data),status:interrupted?"yielded":"failed",at,message:String(error).slice(0,160)};
+    save("training/pending.json",info);
+    if(!interrupted)save(statePath,{...previous,failedKey:data.key,attempts,retryAt:Date.now()+Math.min(3600000,60000*2**attempts)});
+    return info.status;
+  }
+}
+export async function trainTick(){
+  if(active()||pausedState())return "busy";
+  return background(async signal=>{
+    const restored=ensureWeights(signal);
+    const before=inventory();
+    let status="error";
+    try{
+      status=await trainOne(signal);
+      return status;
+    }finally{
+      const pending=load("training/pending.json");
+      receipt("training",before,{status,restored,key:pending?.key,train:pending?.train,holdout:pending?.holdout});
+    }
+  },5400000);
+}
+
+export function status(){
+  const s=lastState(),pending=load("training/pending.json");
+  return {pending,latest:s.key?{...s,deployment:s.deployment?{...s.deployment,seen:s.deployment.seen?.length}:null,checks:{original:s.checks.before.mean,adapter:s.checks.after.mean,
+    majority:s.checks.naive.mean,weak:s.checks.weak,allowed:s.checks.allowed,shops:s.checks.shops}}:null};
+}
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  if(process.argv[2]==="train"){
+    for(let i=0;i<180&&active()&&!busy();i++)await delay(2000);
+    const result=await trainTick();
+    console.log(result);
+    if(result==="failed")process.exitCode=1;
+  }
+  console.log(JSON.stringify(status(),null,2));
+}

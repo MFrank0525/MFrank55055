@@ -30,7 +30,7 @@ const { fillAndCommitLocator } = await import("../dist/src/business/publish-from
 const calls = [];
 let currentValue = "";
 const locator = {
-  page() { return {context: () => ({}), evaluate: async () => ({text:"", challenge:false})}; },
+  page() { return {context: () => ({}), evaluate: async () => ({body:"", notice:"", visible:false, marker:false})}; },
   async click() { calls.push("click"); },
   async fill(value) { currentValue = value; calls.push(`fill:${value}`); },
   async press(key) { calls.push(`press:${key}`); },

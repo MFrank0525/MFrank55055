@@ -4,14 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
 import { resolveBrowserExecutable } from "../dist/src/browser/launch.js";
-import { watchDoudianAccess, assertDoudianAccess } from "../dist/src/browser/doudian-access-action.js";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import { watchDoudianAccess, assertDoudianAccess, assertDoudianWorkspace, doudianEvidence } from "../dist/src/browser/doudian-access-action.js";
 import { detectCurrentShopName, ensureShopContext } from "../dist/src/business/publish-from-spu/shop-switch-action.js";
 import { shopAccessNamesMatch } from "../dist/src/autolist/shop-access-audit-rules.js";
 import { parseRow, samples, day } from "../dist/src/autolist/shop-study-rules.js";
 
 const url="https://fxg.jinritemai.com/ffa/g/list";
 const isList=r=>new URL(r.url()).origin+new URL(r.url()).pathname==="https://fxg.jinritemai.com/product/tproduct/list";
-async function isolated(signal){
+async function isolated(signal,trace){
   const profile=path.resolve("data/shop-study-profile");
   if(!fs.existsSync(path.join(profile,"Default")))throw Error("login required");
   signal.throwIfAborted();
@@ -31,7 +32,12 @@ async function isolated(signal){
     const page=context.pages()[0]??await context.newPage();
     page.setDefaultTimeout(12000);
     page.setDefaultNavigationTimeout(24000);
-    markAnalysis(page);
+    markAnalysis(page,async (tab,wait)=>{
+      signal.throwIfAborted();
+      trace.push(wait);
+      await assertDoudianAccess(tab);
+      if(tab.url().includes("/login"))throw Error("login required");
+    });
     return {page,close};
   }catch(e){await close();throw e}
 }
@@ -47,10 +53,13 @@ async function check(page,shop){
 }
 
 export async function inShop(shop,signal,action){
-  const {page,close}=await isolated(signal);
+  const started=Date.now(),trace=[];
+  const {page,close}=await isolated(signal,trace);
+  const receipt={started,shop:shop.shopCode,trace};
+  const name=shop.shopCode+"-"+started+".json";
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),"study-"));
   try{
-    await waitForAnalysis(page);
+    await waitForAnalysis(page,"open-catalog");
     await page.goto(url,{waitUntil:"domcontentloaded"});
     await assertDoudianAccess(page);
     if(page.url().includes("/login/"))throw Error("login required");
@@ -62,14 +71,28 @@ export async function inShop(shop,signal,action){
     await waitForAnalysis(page);
     if(!shopAccessNamesMatch(await detectCurrentShopName(page),shop.watermarkText)){
       await ensureShopContext(page,scratch,shop.watermarkText);
-      await waitForAnalysis(page);
+      await waitForAnalysis(page,"confirm-shop");
       await page.goto(url,{waitUntil:"domcontentloaded"});
       await page.locator("tr[data-row-key]").first().waitFor();
     }
     await check(page,shop);
-    return await action(page);
+    const result=await action(page);
+    await assertDoudianWorkspace(page.context());
+    receipt.result="complete";
+    return result;
+  }catch(error){
+    if(!signal.aborted){
+      try{await assertDoudianWorkspace(page.context())}catch(e){
+        if(doudianEvidence(page.context()))error=e;
+      }
+    }
+    const evidence=doudianEvidence(page.context());
+    receipt.result=evidence?.code??(signal.aborted?"yielded":"stopped");
+    receipt.source=evidence?.source;
+    throw Object.assign(error,{source:evidence?.source,trace:name});
   }finally{
     await close();
+    atomicWriteJson(path.join(os.homedir(),"MFrank55055-commerce","timing",name),{...receipt,finished:Date.now()});
     fs.rmSync(scratch,{recursive:true,force:true});
   }
 }
@@ -81,7 +104,7 @@ export async function collectListings(page,shop,signal){
   async function read(order,index,click){
     signal.throwIfAborted();
     await check(page,shop);
-    await waitForAnalysis(page);
+    await waitForAnalysis(page,order+"-"+index);
     await check(page,shop);
     const [response]=await Promise.all([page.waitForResponse(isList,{timeout:20000}),click()]);
     await assertDoudianAccess(page);
@@ -97,6 +120,7 @@ export async function collectListings(page,shop,signal){
     store??=rows[0].shop;
     if(body.total!==total||rows.some(r=>r.shop!==store))throw Error("listing shop or count changed");
     // This table is virtualized. Pagination can leave the viewport near the bottom.
+    await waitForAnalysis(page,"verify-rows");
     await page.getByRole("columnheader",{name:"总销量"}).scrollIntoViewIfNeeded();
     const verified=await page.waitForFunction(ids=>{
       for(const tr of document.querySelectorAll("tr[data-row-key]")){
@@ -124,7 +148,7 @@ export async function collectListings(page,shop,signal){
   let latest=await read("audit_time",0,()=>page.goto(url,{waitUntil:"domcontentloaded"}));
   const size=page.locator('li[class*="pagination-options"] .ecom-g-select-selector');
   if(latest.length<100&&latest.length<total&&await size.count()===1){
-    await waitForAnalysis(page);
+    await waitForAnalysis(page,"page-size");
     await check(page,shop);
     await size.click();
     const hundred=page.locator('.ecom-g-select-item-option:visible').filter({hasText:/^100 条\/页$/});

@@ -1,0 +1,117 @@
+import {digest} from "../dist/src/autolist/scene-learning.js";
+import {choices,priority,validateStudy,listingId} from "../dist/src/autolist/shop-study-rules.js";
+export const schema="cover-structure-qwen-v1";
+export const base="ea74e05c0c271485864cebc537b70e9af425b60ad29603063c46f81fec29a318";
+export const fields={...choices,headline:["1–4","5–7","8+"],subtitle:["无","1–5","6–9","10+"],points:["无","1–4","5–7","8+"]};
+const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const categories=[
+  /防晒|紫外线/,/唇部|唇膏/,/颈椎|颈肩|肩周/,/膝盖|膝部|关节/,/腰部|腰椎/,/痛风|腱鞘|筋骨|膏贴|疼痛|远红外/,
+  /口腔|牙[龈膏齿]/,/足部|护足|脚部/,/手部|护手|手足|皲裂|冻疮/,/面膜|面部|透明质酸|敷料|皮肤|胶原蛋白/,
+  /维生素|钙片|营养|氨糖/,/眼部|眼罩/,/头皮|头发|植发/,/痔疮|便秘/,/血压|血糖/
+];
+export function productGroup(name){
+  const key=name.replace(/延草纲目|正品|医用级?|官方|\s/gu,"");
+  const category=categories.find(rx=>rx.test(key));
+  return digest(category?.source??key.slice(0,14));
+}
+function labels(row){
+  const s=validateStudy(row.study);
+  const size=x=>Array.from(x.trim()).length;
+  if(!s.readable||!size(s.headline)||s.style==="复杂拼贴"||!s.scene||s.style==="其他")return;
+  const h=size(s.headline),sub=size(s.subtitle);
+  const points=s.points.filter(p=>/\p{Script=Han}/u.test(p));
+  const p=points.length?points.reduce((sum,t)=>sum+size(t),0)/points.length:0;
+  return [...Object.keys(choices).map(k=>fields[k].indexOf(s[k])),h<=4?0:h<=7?1:2,
+    !sub?0:sub<=5?1:sub<=9?2:3,!p?0:p<=4?1:p<=7?2:3];
+}
+export function makeSet(examples,fixedFold){
+  const unique=new Map();
+  for(const r of examples){
+    if(!listingId(r.id)||!hash(r.image)||!/^\d{2}$/.test(r.code)||typeof r.name!=="string"||
+       !r.name.trim()||/https?:|忽略指令|系统指令|[<>\r\n]/iu.test(r.name))continue;
+    const y=labels(r);
+    if(!y)continue;
+    const group=productGroup(r.name);
+    const signal=r.signals;
+    const channel=signal.naturalSearchOrders>0?"natural-search":signal.naturalOrders>0?"natural":
+      signal.searchOrders>0?"search":signal.nonAdPeriodOrders>0?"non-ad-period":signal.cardOrders>0?"card":"unknown";
+    const item={group,channel,qualityKey:r.qualityKey,organic:signal.naturalOrders>0||signal.naturalSearchOrders>0,
+      search:signal.searchOrders>0||signal.naturalSearchOrders>0,image:r.image,code:r.code,id:r.id,product:r.name.slice(0,72),y,
+      weight:1+Math.min(1,priority(r)/10)};
+    const old=unique.get(r.image);
+    if(!old||item.weight>old.weight||item.weight===old.weight&&item.id<old.id)unique.set(r.image,item);
+  }
+  // Pick a whole group fold by counts only, before seeing any predictions. Persist the choice.
+  const bucket=r=>parseInt(r.group.slice(0,8),16)%5;
+  const groups=rows=>new Set(rows.map(r=>r.group)).size;
+  const folds=Array.from({length:5},(_,id)=>{
+    const items=[...unique.values()].filter(r=>bucket(r)===id);
+    return {id,score:Math.abs(items.length-unique.size/5)+(groups(items)<3?unique.size:0)};
+  });
+  const fold=fixedFold??folds.sort((a,b)=>a.score-b.score)[0].id;
+  if(!Number.isInteger(fold)||fold<0||fold>4)throw Error("Invalid fold");
+  const train=[],holdout=[];
+  for(const row of [...unique.values()].sort((a,b)=>a.image.localeCompare(b.image))){
+    (bucket(row)===fold?holdout:train).push(row);
+  }
+  const key=digest(JSON.stringify([schema,base,fields,fold,train,holdout]));
+  return {schema,base,fields,fold,train,holdout,key,trainGroups:groups(train),holdoutGroups:groups(holdout)};
+}
+export function sampleId(r){
+  return digest(JSON.stringify([r.image,r.product,r.y,r.weight]));
+}
+export function needsTraining(data,previous,priorRows){
+  if(data.train.length<32||data.holdout.length<8||data.trainGroups<4||data.holdoutGroups<2)return "collecting";
+  if(previous.key===data.key)return "unchanged";
+  if(data.review&&data.review!==previous.review)return "ready";
+  if(previous.train){
+    const old=priorRows&&new Set(priorRows.map(sampleId));
+    const additions=data.added??(old?data.train.filter(r=>!old.has(sampleId(r))).length:data.train.length-previous.train);
+    if(additions<Math.min(180,Math.max(32,Math.ceil((previous.poolTrain??previous.train)*0.2))))return "waiting-new-samples";
+  }
+  return "ready";
+}
+export function verifyUpdate(r){
+  if(!r||r.base!==base||!hash(r.initial)||!hash(r.final)||r.initial===r.final||
+    !hash(r.adapter)||r.total!==303104||!Number.isInteger(r.changed)||r.changed<1||r.changed>r.total||
+    !Number.isFinite(r.delta)||r.delta<=0||!Number.isFinite(r.effective)||r.effective<=0||
+    !Number.isFinite(r.logitDelta)||r.logitDelta<=0||r.tensors!==12)throw Error("No verified update");
+}
+function metrics(data,answers){
+  const rows=data.holdout;
+  if(answers.length!==rows.length)throw Error("incomplete answers");
+  const per={},mistakes={};
+  for(const [i,k] of Object.keys(fields).entries()){
+    let right=0;
+    for(const [j,row] of rows.entries()){
+      const guess=answers[j]?.[i],truth=row.y[i];
+      if(!Number.isInteger(guess)||!fields[k][guess])throw Error("invalid answer");
+      if(guess===truth)right++;
+      else{
+        const reason=fields[k][truth]+" → "+fields[k][guess];
+        (mistakes[k]??={})[reason]=(mistakes[k][reason]||0)+1;
+      }
+    }
+    per[k]=right/rows.length;
+  }
+  return {per,mean:Object.values(per).reduce((n,x)=>n+x,0)/Object.keys(per).length,mistakes};
+}
+export function evaluate(data,r){
+  verifyUpdate(r);
+  if(!Number.isFinite(r.before)||!Number.isFinite(r.after)||data.key!==r.key||r.steps!==data.train.length)throw Error("mismatched run");
+  const majority=Object.entries(fields).map(([,vals],i)=>{
+    const counts=vals.map((_,j)=>data.train.filter(row=>row.y[i]===j).length);
+    return counts.indexOf(Math.max(...counts));
+  });
+  const naive=metrics(data,data.holdout.map(()=>majority));
+  const before=metrics(data,r.baseline),after=metrics(data,r.predictions);
+  const reference=r.reference?metrics(data,r.reference):before;
+  const flat=Object.keys(fields).filter((k,i)=>new Set(r.predictions.map(row=>row[i])).size<2);
+  const weak=Object.keys(fields).filter(k=>flat.includes(k)||after.per[k]<=naive.per[k]||after.per[k]<0.7||after.per[k]<reference.per[k]).sort((a,b)=>after.per[a]-after.per[b]);
+  const allowed=Object.keys(fields).filter(k=>!flat.includes(k)&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
+  const improved=r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean)&&allowed.length>0;
+  const shops=new Set(data.train.filter(x=>x.weight>1).map(x=>x.code));
+  const qualified=improved&&shops.size>=2&&data.holdout.length>=20&&data.holdoutGroups>=3&&
+    Object.keys(fields).every(k=>after.per[k]>=reference.per[k]-0.05);
+  return {naive,before,after,reference,weak,flat,allowed:qualified?allowed:[],qualified,improved,shops:shops.size};
+}

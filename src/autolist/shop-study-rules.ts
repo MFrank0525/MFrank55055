@@ -83,7 +83,7 @@ function sizes(r:{headline:string;subtitle:string;points:string[]}){
   return {headline:n(r.headline),subtitle:n(r.subtitle),points:r.points.length?Math.round(r.points.map(n).reduce((a,b)=>a+b,0)/r.points.length):0};
 }
 export interface Profile {
-  count:number;shops:number;layout:string;style:string;cue:string;setting:string;
+  count:number;shops:number;layout:string;style:string;cue:string;setting:string;validUntil?:number;
   headline:number;subtitle:number;points:number;
 }
 export type Index={schema:1;updated:number;profiles:Record<string,Profile>};
@@ -91,10 +91,14 @@ export function fit(rows:Example[],now:number):Index{
   const index:Index={schema:1,updated:now,profiles:{}};
   const seen=new Set<string>(),images=new Set<string>();
   const groups=new Map<string,Example[]>();
-  for(const row of [...rows].sort((a,b)=>b.at-a.at||priority(b)-priority(a))){
+  const latest=[...rows].sort((a,b)=>b.at-a.at||priority(b)-priority(a)).filter(row=>{
     const k=row.code+"/"+row.id;
-    if(seen.has(k)||row.at>now||now-row.at>14*day)continue;
+    if(seen.has(k)||!Number.isSafeInteger(row.at)||row.at>now||now-row.at>14*day)return false;
     seen.add(k);
+    return true;
+  });
+  // The strongest channel evidence wins for a shared image, regardless of shop order.
+  for(const row of latest.sort((a,b)=>priority(b)-priority(a))){
     const f=family(row.name);
     if(!f||!priority(row)||!row.study?.readable||!row.study.headline||images.has(row.image)||!/^[a-f0-9]{64}$/.test(row.image))continue;
     const study=validateStudy(row.study);
@@ -120,7 +124,8 @@ export function fit(rows:Example[],now:number):Index{
       let half=a.reduce((n,x)=>n+x.w,0)/2;
       return a.find(x=>(half-=x.w)<=0)?.n||0;
     }
-    index.profiles[f]={count:list.length,shops,layout:winner("layout"),style:winner("style"),cue:winner("cue"),
+    index.profiles[f]={count:list.length,shops,validUntil:Math.min(...list.map(r=>r.at))+14*day,
+      layout:winner("layout"),style:winner("style"),cue:winner("cue"),
       setting:winner("setting"),headline:median("headline"),subtitle:median("subtitle"),points:median("points")};
   }
   return index;
@@ -233,4 +238,22 @@ type Detail=Period&{shop:string;id:string;cover:string;cardOrders:number};
 export function detailMatches(row:Detail,other?:Detail){
   return !!other&&row.shop===other.shop&&row.id===other.id&&row.cover===other.cover&&
     row.from===other.from&&row.to===other.to&&row.cardOrders===other.cardOrders;
+}
+
+// Specialist votes cannot create a new category or supply new text.
+export function applySpecialist(index:Index|undefined,name:string,picks:Record<string,unknown>|undefined){
+  if(!index||!picks)return index;
+  const f=family(name);
+  const current=f&&index.profiles[f];
+  if(!f||!current||current.count<3||current.shops<2)return index;
+  const result={...current};
+  for(const k of Object.keys(choices) as (keyof typeof choices)[]){
+    const x=picks[k];
+    if(typeof x==="string"&&choices[k].includes(x)&&!["其他","复杂拼贴"].includes(x))result[k]=x;
+  }
+  for(const k of bands){
+    const x=picks[k];
+    if(typeof x==="number"&&Number.isInteger(x)&&x>0&&x<=12&&current[k]>0&&Math.abs(x-current[k])<=2)result[k]=x;
+  }
+  return {...index,profiles:{...index.profiles,[f]:result}};
 }

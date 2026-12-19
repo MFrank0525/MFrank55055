@@ -1076,3 +1076,17 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | 网页分析按 3 到 5 秒随机间隔串行进行 | analysis-pace、学习窗口及 DeepSeek 操作 | 取值范围、实店读取和本地页面回归 | verified |
 
 验证状态针对实现与实测样本。20 店实际进度以本机有序回执为准，未轮到的店不记作完成。
+
+## 2026-12-19 专项权重与自主学习核验
+
+| 需求 | 实现 | 验证 | 状态 |
+| --- | --- | --- | --- |
+| 读图、训练、验收、启用各自可查，断开 Codex 可执行 | scene-worker、commerce-scheduler、commerce-audit | macOS 进程来源和连续多轮本机收据，test-commerce-training | verified |
+| 在本机核心模型上专项训练，验证实际参数更新 | commerce-lora、weight_audit、scene-lora | 本机张量差值、有效增量、逐层检查和冷加载 | verified |
+| 找出薄弱环节并检验后续效果 | commerce-training-rules、commerce_objective、commerce-deployment | 常量预测、基线对照、分组隔离、训练系数和退步退出测试 | verified |
+| 换模型保留和复用私有能力 | commerce-retention、commerce-transfer、commerce-bridge | 从独立备份恢复 10 个权重文件，73 张留出主图复测并另做 3 条推理，异构摘要拒绝直挂 | verified |
+| 核对标题、版式、企业名称，隔离标注冲突 | shop-study-ocr、shop-study-quality、shop-study-validate | 本机原图抽查、两处实际冲突复现和连续独立复核回执 | verified |
+| 平台节奏和暂停依据可追溯 | analysis-pace、doudian-access-action、shop-study-browser | 跨页并发拒绝、离线暂停测试、03 与 04 店等待回执 | verified |
+| 验证事件经上架项目飞书原会话提醒，原店复核再续跑 | shop-study-alert、shop-study-review | 原消息与会话只读核对，模拟投递、重试和去重，02 店实际恢复 | verified |
+
+通过指实现及所列验证。飞书真实送达以首次新事件的接口回执为准，未制造验证。专项准入和实际转化效果另行按后续新样本检验。

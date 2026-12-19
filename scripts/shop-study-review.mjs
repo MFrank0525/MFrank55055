@@ -1,0 +1,117 @@
+// Explicit user recovery only. No credentials, captcha answers or store switches.
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {setTimeout as delay} from "node:timers/promises";
+import {chromium} from "playwright";
+import {resolveBrowserExecutable} from "../dist/src/browser/launch.js";
+import {observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
+import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
+import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
+import {detectCurrentShopName} from "../dist/src/business/publish-from-spu/shop-switch-action.js";
+import {shopAccessNamesMatch} from "../dist/src/autolist/shop-access-audit-rules.js";
+import {root,busy,active,load,read,background,recordFailure,save} from "./shop-study-collect.mjs";
+import {recoverable,acknowledgeHold,notifyHold,deliveryStatus} from "./shop-study-alert.mjs";
+
+const hold=path.join(root,"hold");
+const entry="https://fxg.jinritemai.com/ffa/g/list";
+export function installReview(){
+  const file=path.join(root,"核对店铺并继续.command");
+  const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+  const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
+  const script=["#!/bin/zsh","set -e","cd "+quote(repo),quote(process.execPath)+" scripts/shop-study-review.mjs --resume",""].join("\n");
+  if(fs.existsSync(file)&&fs.readFileSync(file,"utf8")!==script)throw Error("Local review command changed");
+  fs.writeFileSync(file,script,{mode:0o700});
+  fs.chmodSync(file,0o700);
+}
+async function confirm(signal){
+  if(!fs.existsSync(hold))return "没有待核对的学习任务。";
+  let event=read(hold);
+  const state=load("sequence.json");
+  if(!state||!recoverable(event,state))throw Error("当前店铺与暂停记录不符，或仍在限流等待期内。");
+  const shop=SHOP_SPECS.find(s=>s.shopCode===event.code);
+  if(!shop)throw Error("未知店铺");
+  const notified=deliveryStatus()?.status==="sent";
+  acknowledgeHold(event);
+  const context=await chromium.launchPersistentContext(path.resolve("data/shop-study-profile"),{
+    executablePath:resolveBrowserExecutable(),headless:false,viewport:null,timeout:25000});
+  watchDoudianAccess(context);
+  const close=()=>context.close().catch(()=>{});
+  signal.addEventListener("abort",close,{once:true});
+  const seen=new Set(notified?[event.reason]:[]);
+  async function blocked(reason,source){
+    if(!seen.has(reason)){
+      seen.add(reason);
+      fs.renameSync(hold,hold+"."+event.at);
+      recordFailure(state,Object.assign(Error(reason),{source}));
+      event=read(hold);
+      console.log("已暂停，请在学习窗口按平台要求处理。",source);
+      console.log("Feishu",await notifyHold());
+    }
+    if(reason==="doudian_rate_limited")throw Error("已限流，请按平台提示等待。");
+  }
+  async function ready(page,compass){
+    let confirmed=0;
+    while(!signal.aborted&&!page.isClosed()){
+      await waitForAnalysis(page);
+      signal.throwIfAborted();
+      if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
+      const probe=await observeDoudianAccess(page).catch(()=>null);
+      if(!probe){confirmed=0;continue}
+      if(probe.code){
+        confirmed=0;
+        await blocked(probe.code,probe.source);
+        continue;
+      }
+      const url=new URL(page.url());
+      if(url.pathname.includes("/login")){
+        confirmed=0;
+        await blocked("login required","login-page");
+        continue;
+      }
+      const ok=compass?url.origin==="https://compass.jinritemai.com"&&url.pathname.startsWith("/shop")&&
+        await page.getByText(shop.watermarkText,{exact:true}).first().isVisible()&&
+        await page.locator('[data-subway-href="/shop/commodity/product-list"]').count()>0:
+        url.origin==="https://fxg.jinritemai.com"&&url.pathname.startsWith("/ffa/")&&
+        shopAccessNamesMatch(await detectCurrentShopName(page).catch(()=>""),shop.watermarkText)&&
+        await page.locator('[aria-label="电商罗盘"]').first().isVisible();
+      confirmed=ok?confirmed+1:0;
+      if(confirmed>=2)return;
+    }
+    throw Error("未确认原店，保持暂停。");
+  }
+  try{
+    console.log("核对 "+event.code+" 店，请留意学习窗口。若需要，请手动处理验证或选择原店。");
+    const page=context.pages()[0]??await context.newPage();
+    await waitForAnalysis(page);
+    signal.throwIfAborted();
+    await page.goto(entry,{waitUntil:"domcontentloaded",timeout:30000});
+    await ready(page,false);
+    if(event.kind==="compass"){
+      signal.throwIfAborted();
+      const [tab]=await Promise.all([page.waitForEvent("popup",{timeout:20000}),
+        page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
+      await tab.waitForLoadState("domcontentloaded");
+      await ready(tab,true);
+    }
+    signal.throwIfAborted();
+    if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
+    if(read(hold).at!==event.at||load("sequence.json")?.code!==event.code)throw Error("暂停记录已变更");
+    save("recovery/"+event.at+".json",{code:event.code,phase:event.kind,at:Date.now(),verified:true});
+    fs.writeFileSync(path.join(root,"signed-in"),event.code);
+    fs.renameSync(hold,hold+"."+event.at);
+    return "已核对 "+event.code+" 店，学习服务将从原断点继续。";
+  }finally{signal.removeEventListener("abort",close);await close()}
+}
+
+export async function review(){
+  if(!fs.existsSync(hold))return "没有待核对的学习任务。";
+  for(let i=0;i<600&&active()&&!busy();i++)await delay(2000);
+  if(active()||busy())return "项目正在工作，仍保留暂停记录。";
+  return background(confirm,1200000);
+}
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  if(process.argv[2]==="install")installReview();
+  else if(process.argv[2]==="--resume")console.log(await review());
+  else throw Error("install | --resume");
+}

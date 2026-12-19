@@ -9,6 +9,12 @@ import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {assertDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {root,busy,active} from "./shop-study-collect.mjs";
 
+if(process.argv.includes("--resume")){
+  const {review}=await import("./shop-study-review.mjs");
+  console.log(await review());
+  process.exit(0);
+}
+if(fs.existsSync(path.join(root,"hold")))throw Error("Use --resume to verify the paused shop");
 if(active()||busy())throw Error("foreground active");
 const profile=path.resolve("data/shop-study-profile");
 fs.mkdirSync(profile,{mode:0o700,recursive:true});
@@ -30,8 +36,6 @@ try{
         if(!shopAccessNamesMatch(await detectCurrentShopName(page),shop.watermarkText))continue;
         fs.mkdirSync(root,{mode:0o700,recursive:true});
         fs.writeFileSync(path.join(root,"signed-in"),shop.shopCode);
-        const hold=path.join(root,"hold");
-        if(fs.existsSync(hold)&&process.argv.includes("--resume"))fs.renameSync(hold,hold+"."+Date.now());
         console.log("verified",shop.shopCode);
         break;
       }

@@ -7,8 +7,8 @@ const origin="https://compass.jinritemai.com";
 const endpoint="/compass_api/shop/product/product/product_list";
 const slash=d=>d.replaceAll("-","/");
 const paths=(p,route)=>{const u=new URL(p.url());return u.origin===origin&&u.pathname===route};
-async function step(page,signal){
-  await waitForAnalysis(page);
+async function step(page,signal,name){
+  await waitForAnalysis(page,name);
   signal.throwIfAborted();
   await assertDoudianAccess(page);
   if(page.url().includes("/login"))throw Error("login required");
@@ -35,7 +35,7 @@ async function traffic(page){
 }
 async function detail(q,shop,w,store,row,signal){
   const button=q.locator("tr:visible").filter({hasText:row.id}).getByText("查看详情",{exact:true});
-  await step(q,signal);
+  await step(q,signal,"open-detail");
   await verify(q,shop,w);
   const [d]=await Promise.all([q.waitForEvent("popup",{timeout:15000}),button.click()]);
   try{
@@ -51,7 +51,7 @@ async function detail(q,shop,w,store,row,signal){
        !text.includes("商品点击次数"))throw Error("detail date or fields missing");
     const timed=await traffic(d);
     const natural=text.includes("搜索整体仅展示自然数据");
-    await step(d,signal);
+    await step(d,signal,"switch-traffic-channel");
     await tab.click();
     await d.waitForFunction(()=>[...document.querySelectorAll('tr')].some(n=>n.innerText.includes("按流量渠道")&&
       Array.from(n.querySelectorAll("input:checked")).some(x=>x.closest("label")?.innerText.includes("按流量渠道"))),null,{timeout:7000});
@@ -59,7 +59,7 @@ async function detail(q,shop,w,store,row,signal){
     const bySource=await traffic(d);
     if(bySource.some(r=>r[0].includes("投放时段")))throw Error("flow tab unchanged");
     return channels(timed,bySource,row.cardOrders,natural);
-  }finally{await waitForAnalysis(d).catch(()=>{});await d.close().catch(()=>{})}
+  }finally{if(!signal.aborted){await waitForAnalysis(d,"close-detail");await d.close().catch(()=>{})}}
 }
 function readRow(raw){
   const cells=raw.cell_info,product=cells.product_info;
@@ -75,7 +75,7 @@ export async function collectCompass(p,shop,signal){
   const at=Date.now(),w=week(at),code=shop.shopCode;
   const catalog=load(snapshotPath("catalog",code,at));
   if(!catalog)throw Error("catalog required");
-  await step(p,signal);
+  await step(p,signal,"open-compass");
   const [q]=await Promise.all([p.waitForEvent("popup",{timeout:16000}),p.locator('[aria-label="电商罗盘"]').click()]);
   q.setDefaultTimeout(12000);
   await q.waitForLoadState("domcontentloaded");
@@ -83,11 +83,11 @@ export async function collectCompass(p,shop,signal){
   await q.getByText(shop.watermarkText,{exact:true}).first().waitFor();
   const menu=q.locator('[data-subway-href="/shop/commodity/product-list"]').first();
   await menu.waitFor();
-  await step(q,signal);
+  await step(q,signal,"open-products");
   await q.goto(origin+"/shop/commodity/product-list",{waitUntil:"domcontentloaded",timeout:25000});
   const radio=q.locator("label").getByText("商品卡",{exact:true});
   await radio.waitFor();
-  await step(q,signal);
+  await step(q,signal,"select-card");
   await verify(q,shop,w);
   const isCard=r=>paths(r,endpoint)&&new URL(r.url()).searchParams.get("content_type")==="4";
   await Promise.all([q.waitForResponse(isCard),radio.click()]);
@@ -101,7 +101,7 @@ export async function collectCompass(p,shop,signal){
     for(const row of past?.rows??[])if("naturalSearchOrders" in row)recent.add(row.id);
   }
   for(let i=1;;i++){
-    await step(q,signal);
+    await step(q,signal,i===1?"sort-orders":"next-page");
     await verify(q,shop,w);
     const [r]=await Promise.all([q.waitForResponse(resp=>isCard(resp)&&new URL(resp.url()).searchParams.get("sort_field")==="pay_cnt"),
       i===1?header.click():q.locator('li[title="下一页"]').click()]);

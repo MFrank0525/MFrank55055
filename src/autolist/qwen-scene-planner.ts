@@ -1,5 +1,5 @@
 import { advice } from "./shop-study-rules.js";
-import { loadIndex } from "./shop-study-store-action.js";
+import { loadIndex, withSpecialist } from "./shop-study-store-action.js";
 import { queueQuestion } from "./scene-web-queue.js";
 import {adapterCandidates} from "./scene-release.js";
 import { trialExample, type Trial } from "./scene-experience.js";
@@ -498,7 +498,7 @@ async function planScenes(options: {
     try {rank=loadRanker(root, LOCAL_QWEN_SCENE_PLANNER_VERSION, ranker);}
     catch(error){ranker=undefined;console.warn("Using base ranking:",String(error));}
     const memory = recall(root, task, LOCAL_QWEN_SCENE_PLANNER_VERSION);
-    const shopHint = root===library && !options.simulateOnly ? advice(loadIndex(),productName) : "";
+    const shopHint = root===library && !options.simulateOnly ? advice(withSpecialist(loadIndex(),productName),productName) : "";
     const call = (prompt: string, format: object, think: boolean) => callLocalQwen({
       promptText: prompt, format, think, model, host: requireLocalOllamaHost(options.host || process.env.OLLAMA_HOST),
       timeoutMs: 10 * 60_000

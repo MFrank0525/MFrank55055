@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { assertDoudianAccess, assertDoudianWorkspace, watchDoudianAccess } from "../dist/src/browser/doudian-access-action.js";
+import { assertDoudianAccess, assertDoudianWorkspace, watchDoudianAccess, observeDoudianAccess, doudianEvidence } from "../dist/src/browser/doudian-access-action.js";
 import { visibleDoudianHold, doudianHoldIn } from "../dist/src/browser/doudian-access-rules.js";
 import { isDoudianLoginRequiredFailure } from "../dist/src/autolist/doudian-login-recovery-rules.js";
 import { shouldRecoverFullFlowAfterChildFailure } from "../dist/src/autolist/batch-continuation-rules.js";
@@ -37,19 +37,27 @@ for (const [text,code] of [["请 完成 安全验证",verification],["拖动滑�
 
 const browser = await chromium.launch({headless:true});
 try {
+  const blank = await browser.newPage();
+  await blank.setContent('<div style="opacity:0"><div id="captcha_container" style="width:0;height:0"></div></div>');
+  assert.equal((await observeDoudianAccess(blank)).source,"unconfirmed-element");
+  await assert.rejects(assertDoudianAccess(blank),new RegExp(verification));
+  assert.equal(doudianEvidence(blank.context()).source,"unconfirmed-element");
   const page = await browser.newPage();
   await page.setContent('<div hidden>请完成安全验证</div><button onclick="this.textContent=123">查询</button>');
   await assertDoudianAccess(page);
   await page.locator("div").evaluate(node=>node.hidden=false);
   await assert.rejects(clickLocatorWithTransientUiRecovery(page.locator("button")),new RegExp(verification));
   assert.equal(await page.locator("button").textContent(),"查询");
+  assert.equal(doudianEvidence(page.context()).source,"page-text");
   await page.locator("div").evaluate(node=>node.remove());
+  assert.equal((await observeDoudianAccess(page)).code,undefined);
   await assert.rejects(assertDoudianAccess(page),new RegExp(verification));
   const second = await browser.newPage();
   await second.setContent('<iframe title="安全验证"></iframe>');
   await second.evaluate(()=>document.addEventListener("keydown",()=>document.querySelector("iframe")?.remove()));
   await assert.rejects(dismissTransientOverlays(second),new RegExp(verification));
   assert.equal(await second.locator("iframe").count(),1);
+  assert.equal(doudianEvidence(second.context()).source,"visible-element");
 
   const retry = await browser.newPage();
   await retry.setContent('<div>数据异常请刷新重试</div><div role="alert">请求过于频繁，请稍后再试</div><button onclick="this.remove()">立即刷新</button>');
@@ -66,6 +74,7 @@ try {
   await shop.goto("https://fxg.jinritemai.com/fixture");
   await assert.rejects(assertDoudianWorkspace(context),new RegExp(limited));
   await assert.rejects(assertDoudianAccess(await context.newPage()),new RegExp(limited));
+  assert.equal(doudianEvidence(context).source,"http-429");
 } finally {
   await browser.close();
 }

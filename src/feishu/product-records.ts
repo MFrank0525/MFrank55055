@@ -1,3 +1,4 @@
+import { withSpecialist } from "../autolist/shop-study-store-action.js";
 import type { FeishuBitableAttachment, FeishuBitableConfig, FeishuProductRecord } from "./types.js";
 import type { FeishuBitableRecord } from "./client.js";
 import { normalizeProductCategory } from "../autolist/product-category.js";
@@ -260,7 +261,7 @@ export function normalizeFeishuProductRecord(
       subtitleCandidateText: mainImageSubtitleCandidateText,
       sellingPointCandidateText: mainImageSellingPointCandidateText,
       history: options.selectionHistory,
-      study: options.study,
+      study: withSpecialist(options.study,extractText(field("userCognitionName")) || extractText(field("genericName"))),
       product: extractText(field("userCognitionName")) || extractText(field("genericName")),
       additionalPreviouslyUsedSellingPointTexts: options.additionalPreviouslyUsedSellingPointTexts
     }).sellingPointText;

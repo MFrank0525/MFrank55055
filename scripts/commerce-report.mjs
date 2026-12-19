@@ -1,0 +1,90 @@
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
+import {root,load} from "./shop-study-collect.mjs";
+import {library} from "../dist/src/autolist/scene-learning.js";
+import {fields,evaluate} from "./commerce-training-rules.mjs";
+import {deliveryStatus} from "./shop-study-alert.mjs";
+import {cohorts} from "./commerce-curriculum.mjs";
+
+const dims=["画面风格","图文布局","需求表现","使用场景","主标题字数","副标题字数","卖点平均字数"];
+const pct=x=>(100*x).toFixed(1)+"%";
+const stamp=t=>new Date(t).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
+const states={reviewing:"等待主图标注复核",qualified:"通过专项验收",quarantined:"隔离",paused:"暂停",busy:"生产优先",failed:"失败",error:"异常",
+  training:"训练或复测中",backoff:"稍后重试",yielded:"已让出资源",collecting:"样本不足",unchanged:"无变化",
+  "waiting-new-samples":"等待更多样本"};
+function detail(s){
+  if(s.checks.flat&&s.cohorts)return {flat:s.checks.flat,sub:s.cohorts};
+  try{
+    const folder=path.join(library,"../commerce/runs",s.key);
+    const get=f=>JSON.parse(fs.readFileSync(path.join(folder,f+".json"),"utf8"));
+    const d=get("dataset"),r=get("report");
+    return {flat:evaluate(d,r).flat,sub:{sold:cohorts(d,r).sold}};
+  }catch{return {flat:[],sub:{}}}
+}
+function comparison(name,item){
+  if(!item)return name+"未分组";
+  return name+" "+item.count+" 张"+(item.count?"，匹配率 "+pct(item.after)+"，多数答案 "+pct(item.majority):"")+
+    (item.count<10||item.shops<2?"（样本不足）":"");
+}
+export function reportLines(s){
+  const c=s.checks,{flat,sub}=detail(s);
+  const rejected=[];
+  if(!c.improved)rejected.push("未同时优于底模、训练集多数答案和当前版本并达到单项准入线");
+  if(c.shops<2)rejected.push("有近期成交证据的训练店铺少于 2 家");
+  if(s.holdout<20||s.holdoutGroups<3)rejected.push("独立测试规模不足");
+  if(Object.keys(fields).some(k=>c.after.per[k]<c.reference.per[k]-0.05))rejected.push("单项退步超过 5 个百分点");
+  const proof=load("training/restore/"+s.key+".json");
+  return ["## "+stamp(s.finished)+"　"+states[s.status],
+    "", (s.review?"已启用独立文字复核。":"本轮早于独立文字复核。")+"训练 "+s.train+" 张，独立测试 "+s.holdout+" 张，测试商品组 "+s.holdoutGroups+" 个。训练样本中有成交信号的店铺共 "+c.shops+" 家。",
+    "", [comparison("近期成交",sub.sold),comparison("自然",sub.organic),comparison("搜索",sub.search)].join("。")+"。渠道可能重合。",
+    "", "专项参数变化 "+s.changed.toLocaleString("en-US")+" / "+s.total.toLocaleString("en-US")+"。参数差值范数 "+s.delta.toFixed(5)+"，有效矩阵差值范数 "+s.effective.toFixed(5)+"。冷启动核对 "+s.checked+" 张。",
+    "", "七项平均匹配率从 "+pct(c.before.mean)+" 到 "+pct(c.after.mean)+"，多数答案基准为 "+pct(c.naive.mean)+"。测试损失从 "+s.before.toFixed(4)+" 到 "+s.after.toFixed(4)+"。",
+    "", flat.length?"以下项目在本轮测试中只给出一种答案，不能证明能区分不同商品。"+flat.map(k=>dims[Object.keys(fields).indexOf(k)]).join("、")+"。":"逐项检查仍须比较准确率。",
+    "", rejected.length?"隔离原因包括"+rejected.join("、")+"。":"仅允许通过逐项复核的建议作为辅助参考。",
+    "", "| 项目 | 底模 | 多数答案 | 现版或底模 | 本轮 | 常见错判（标注 → 预测） | 下轮训练系数 |",
+    "| --- | ---: | ---: | ---: | ---: | --- | ---: |",
+    ...Object.keys(fields).map((k,i)=>{
+      const top=Object.entries(c.after.mistakes[k]??{}).sort((a,b)=>b[1]-a[1])[0];
+      return "| "+dims[i]+((c.weak.includes(k)||flat.includes(k))?"（待加强）":"")+" | "+[c.before,c.naive,c.reference,c.after].map(m=>pct(m.per[k])).join(" | ")+
+        " | "+(top?top[0]+" × "+top[1]:"无")+" | "+s.nextFocus[i].toFixed(2)+" |";
+    }),"",
+    "- 训练前参数摘要 `"+s.initial+"`","- 训练后参数摘要 `"+s.final+"`",
+    "- 权重文件摘要 `"+s.adapter+"`","- 备份清单 `"+s.manifest+"`",
+    "- 训练批次 `"+s.key+"`",
+    "- "+(proof?.adapter===s.adapter?"已独立恢复并重测 "+proof.matched+" 张。"+(proof.vaultOnly?"仅使用备份底模完成 "+proof.realDecisions+" 条额外推理。":"")+(proof.foreign&&proof.fallback==="retained-base"?"另一个底模的摘要不匹配，禁止直接挂载。":"只允许向已核实兼容的底模挂载。"):"本批尚未做备份恢复演练。"),""];
+}
+
+export function writeReport(){
+  const seq=load("sequence.json"),state=load("training/state.json"),pending=load("training/pending.json");
+  const obs=load("training/latest-observation.json"),job=load("training/scheduler.json"),enabled=load("training/enabled.json");
+  const dir=path.join(root,"training/history");
+  const history=(fs.existsSync(dir)?fs.readdirSync(dir):[]).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))
+    .map(n=>load("training/history/"+n)).filter(Boolean).sort((a,b)=>b.finished-a.finished);
+  const alert=deliveryStatus();
+  const quality=load("quality-status.json");
+  const counts=Object.values(quality?.counts??{});
+  const persisted=load("training/retained-base.json");
+  const latest=load("training/latest-training.json");
+  const lines=["# 店铺主图专项学习核验","",
+    "已完成 "+(seq?.completed.length??0)+" 家店。"+(seq?.code?"当前为 "+seq.code+" 店。":"")+
+    (alert?"平台采集暂停，保留店序。飞书通知"+({sent:"已收到接口回执",retry:"等待重试",acknowledged:"已进入人工核对"}[alert.status]??"待发送")+"。离线训练只读本机已有证据。":""),
+    "", quality?"本地独立文字识别已核对 "+(quality.total-quality.remaining)+" 张去重原图。其中 "+counts.reduce((s,r)=>s+r.usable,0)+" 张通过初筛，"+counts.reduce((s,r)=>s+r.disputed,0)+" 张暂不使用，"+quality.remaining+" 张待核。":"等待独立文字识别。",
+    "", "最近任务为"+(states[pending?.status]??pending?.status??"尚未训练")+"。"+
+    (job?"最近调度回执为 "+stamp(job.at)+"，"+(states[job.status]??job.status)+"。":""),
+    "", obs?"最近读图批次为 "+stamp(obs.at)+"，"+obs.shop+" 店，新增权重 "+obs.changed.length+" 份，丢失 "+obs.missing.length+" 份。":"本轮尚无带权重盘点的读图回执。",
+    "", "已完成 "+history.length+" 次有参数变化且重载通过的专项训练。最近一次任务盘点"+
+      (latest?"新增权重 "+latest.changed.length+" 份，丢失 "+latest.missing.length+" 份。":"尚未写入。"),
+    "", persisted?"备份目录另存了 "+persisted.files+" 个底模文件，最近一次完整校验于 "+stamp(persisted.at)+"。":"保留本机独立的原底模快照。",
+    "", state?.active&&enabled?.enabled&&enabled.key===state.active?"生产仅允许使用 "+enabled.allowed.map(k=>dims[Object.keys(fields).indexOf(k)]).join("、")+" 的预计算建议，版本 "+state.active+"。":
+       state?.deployment?.reason==="regression"?"新样本复测未通过，原版本已退出。":"生产未启用主图专项权重。",
+    "", "训练对象为冻结的千问 3.6 35B 语言层上的独立 LoRA。检验任务是根据商品名预测店铺主图的七项特征。标注来自本地视觉模型，未逐张人工确认。匹配率不能说明图片带来的转化提升。",
+    "", "按商品组隔离测试，后续轮次会复用部分历史测试样本，样本数变化时不能把两轮均值直接当作进步。下轮系数来自训练集错题，测试答案不参与梯度更新。",
+    "",...history.slice(0,10).flatMap(reportLines)];
+  const file=path.join(root,"专项学习核验.md");
+  const contents=lines.join("\n")+"\n";
+  if(!fs.existsSync(file)||fs.readFileSync(file,"utf8")!==contents)atomicWriteFile(file,contents);
+  return file;
+}
+if(process.argv[1]===fileURLToPath(import.meta.url))console.log(writeReport());

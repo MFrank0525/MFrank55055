@@ -1,0 +1,133 @@
+// Verification notices use only the listing gateway's confirmed command conversation.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {createHash} from "node:crypto";
+import {fileURLToPath} from "node:url";
+import {parseEnv} from "./hermes-channel-doctor.mjs";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
+import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
+
+const root=path.join(os.homedir(),"MFrank55055-commerce");
+const profile=path.join(os.homedir(),".hermes/profiles/doudian-listing");
+const target=path.join(root,"feishu-target.json");
+const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
+const digest=text=>createHash("sha256").update(text).digest("hex");
+const eventId=h=>digest(JSON.stringify([h.code,h.kind,h.at,h.reason]));
+const types={catalog:"商品管理",compass:"电商罗盘",learn:"主图读取"};
+const reasons=new Map([
+  ["doudian_verification_required","检测到安全验证信号，请在电脑上核对并按平台提示完成验证。"],
+  ["doudian_rate_limited","平台提示操作频繁，请先按平台说明等待，确认限制解除后再处理。"],
+  ["image rate limited","平台限制了图片请求，请确认限制解除后再处理。"],
+  ["login required","学习专用窗口需要重新登录，请在电脑上完成登录。"]
+]);
+export function messageFor(h){
+  if(!/^(0[1-9]|1\d|20)$/.test(h?.code)||!Object.hasOwn(types,h.kind)||!Number.isSafeInteger(h.at)||!reasons.has(h.reason))return;
+  const time=new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
+  return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,reasons.get(h.reason),
+    "这是独立的学习窗口。若未看到提示，请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
+    "保留当前店序。完成后系统会核对同一家店。不要在飞书发送验证码或密码。"].join("\n");
+}
+export function recoverable(h,state,now=Date.now()){
+  return !!messageFor(h)&&h.code===state.code&&(h.kind===state.phase||h.kind==="compass"&&state.phase==="catalog")&&
+    (!h.reason.includes("limited")||now>=(h.next??h.at+900000));
+}
+export function originMatches(origin,item){
+  return origin?.platform==="feishu"&&/^oc_[a-f0-9]{32}$/i.test(origin.chat_id)&&/^om_[a-z0-9]{32}$/i.test(origin.reply_to_message_id)&&
+    item?.chat_id===origin.chat_id&&item.message_id===origin.reply_to_message_id&&!item.deleted;
+}
+export function receiptValid(origin,item){
+  return /^om_[a-z0-9]{32}$/i.test(item?.message_id)&&item.message_id!==origin.reply_to_message_id&&item.chat_id===origin.chat_id;
+}
+async function api(route,token,content){
+  const res=await fetch("https://open.feishu.cn/open-apis/"+route,{
+    method:content?"POST":"GET",redirect:"error",signal:AbortSignal.timeout(12000),
+    headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},
+    body:content?JSON.stringify(content):undefined
+  });
+  const result=await res.json();
+  if(!res.ok||result.code!==0)throw Error("Feishu request failed "+(Number(result.code)||res.status));
+  return result;
+}
+async function verifiedRoute(bind=false){
+  const env=parseEnv(fs.readFileSync(path.join(profile,".env"),"utf8"));
+  if(!env.FEISHU_APP_ID||!env.FEISHU_APP_SECRET)throw Error("Missing listing channel");
+  const origin=read("data/auto-listing/control/hermes-watchdog-origin.json");
+  const match=digest(JSON.stringify([env.FEISHU_APP_ID,origin.chat_id,origin.thread_id??null]));
+  if(!bind&&read(target).match!==match)throw Error("Changed recipient");
+  if(!originMatches(origin,{chat_id:origin.chat_id,message_id:origin.reply_to_message_id}))throw Error("Missing command origin");
+  const auth=await api("auth/v3/tenant_access_token/internal",null,{app_id:env.FEISHU_APP_ID,app_secret:env.FEISHU_APP_SECRET});
+  const token=auth.tenant_access_token;
+  if(!token)throw Error("No channel access");
+  const route="im/v1/messages/"+origin.reply_to_message_id;
+  const item=(await api(route,token)).data?.items?.[0];
+  if(!originMatches(origin,item))throw Error("Unverified origin");
+  if(bind){
+    if(!Object.hasOwn(read(path.join(profile,"feishu_seen_message_ids.json")).message_ids,origin.reply_to_message_id))
+      throw Error("No matching inbound event");
+    if(fs.existsSync(target)&&read(target).match!==match)throw Error("Refusing recipient change");
+    atomicWriteJson(target,{match,profile:"doudian-listing"});
+  }
+  return {origin,token,route};
+}
+async function deliver(text,id,current){
+  const {origin,token,route}=await verifiedRoute();
+  if(!current())throw Error("No longer active");
+  const result=await api(route+"/reply",token,{msg_type:"text",content:JSON.stringify({text}),
+    uuid:id.slice(0,32),reply_in_thread:!!origin.thread_id});
+  if(!receiptValid(origin,result.data))throw Error("No matching Feishu receipt");
+  return result.data.message_id;
+}
+
+export function deliveryStatus(dir=root){
+  const file=path.join(dir,"hold");
+  if(!fs.existsSync(file))return null;
+  const h=read(file),f=path.join(dir,"alerts",eventId(h)+".json");
+  const r=fs.existsSync(f)?read(f):{};
+  return {code:h.code,kind:h.kind,reason:h.reason,source:h.source,status:r.status??"pending",
+    attempts:r.attempts??0,at:r.at,retryAt:r.retryAt};
+}
+const inFlight=new Set();
+export async function notifyHold(dir=root,send=deliver,now=Date.now()){
+  const file=path.join(dir,"hold");
+  if(!fs.existsSync(file))return "none";
+  const lock={leaseFile:path.join(dir,"alert.lock")};
+  if(inFlight.has(dir))return "busy";
+  try{acquireBrowserProfileLease(lock)}catch{return "busy"}
+  inFlight.add(dir);
+  try{
+    if(!fs.existsSync(file))return "none";
+    const event=read(file),text=messageFor(event);
+    if(!text)return "unsupported";
+    const id=eventId(event);
+    const f=path.join(dir,"alerts",id+".json");
+    const prior=fs.existsSync(f)?read(f):{};
+    if(prior.status==="sent"&&prior.receipt)return "sent";
+    if(prior.status==="acknowledged")return "acknowledged";
+    if(prior.retryAt>now)return "backoff";
+    const current=()=>fs.existsSync(file)&&eventId(read(file))===id&&
+      (!fs.existsSync(f)||!["sent","acknowledged"].includes(read(f).status));
+    const record={event:id,code:event.code,kind:event.kind,at:now,attempts:(prior.attempts??0)+1};
+    try{
+      const receipt=await send(text,id,current);
+      if(!receipt)throw Error("Missing receipt");
+      atomicWriteJson(f,{...record,status:"sent",receipt:digest(receipt)});
+      return "sent";
+    }catch{
+      if(!current())return "resolved";
+      atomicWriteJson(f,{...record,status:"retry",retryAt:now+Math.min(900000,60000*2**(record.attempts-1))});
+      return "retry";
+    }
+  }finally{inFlight.delete(dir);releaseBrowserProfileLease(lock)}
+}
+export function acknowledgeHold(event){
+  const id=eventId(event);
+  const f=path.join(root,"alerts",id+".json");
+  if(!fs.existsSync(f)||read(f).status!=="sent")
+    atomicWriteJson(f,{event:id,code:event.code,kind:event.kind,at:Date.now(),status:"acknowledged"});
+}
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  if(!["check","bind"].includes(process.argv[2]))throw Error("check | bind");
+  await verifiedRoute(process.argv[2]==="bind");
+  console.log("Confirmed existing doudian-listing Feishu command and chat. No message sent.");
+}

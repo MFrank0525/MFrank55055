@@ -16,7 +16,8 @@ from transformers import AutoTokenizer
 
 ROOT=Path.home()/"MFrank55055-scene-models"
 BASE="ea74e05c0c271485864cebc537b70e9af425b60ad29603063c46f81fec29a318"
-BASE_DIR=ROOT/BASE
+RETAINED=Path.home()/"MFrank55055-commerce-vault"/"bases"/BASE
+BASE_DIR=RETAINED if os.environ.get("COMMERCE_VAULT_ONLY")=="1" or not (ROOT/BASE).is_dir() else ROOT/BASE
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -127,7 +128,9 @@ def train(model,tok,d):
     baseline=[infer(model,tok,p) for p in probe]
     base_output=baseline[0]
     print("Before",base_output,flush=True)
+    from weight_audit import snapshot,measure
     attach(model)
+    initial=snapshot(model)
     optimizer=optim.Adam(learning_rate=0.00003)
     step=nn.value_and_grad(model,loss)
     history=[]
@@ -151,7 +154,8 @@ def train(model,tok,d):
         if not math.isfinite(after):raise ValueError("Non-finite holdout")
         key=sha(target.read_bytes())
         predictions=[infer(model,tok,p) for p in probe]
-        report=dict(base=BASE,adapter=key,rank=RANK,scale=SCALE,targets=TARGETS,layers=LAYERS,
+        proof=measure(initial,snapshot(model),SCALE)
+        report=dict(**proof,base=BASE,adapter=key,rank=RANK,scale=SCALE,targets=TARGETS,layers=LAYERS,
                     learning_rate=0.00003,epochs=1,train=len(train_data),holdout=len(valid),loss=history,before=before,after=after,
                     prompt=valid_rows[0][0],base_output=base_output,output=predictions[0],probe=probe,baseline=baseline,predictions=predictions,
                     dataset=str(d),files={name:sha((d/name).read_bytes()) for name in ["train.jsonl","holdout.jsonl"]},
@@ -178,6 +182,9 @@ def reload_adapter(model,tok,key,prompt):
         raise ValueError("Unexpected parameter shapes")
     model.load_weights(list(params.items()),strict=False)
     model.eval()
+    if "final" in report:
+        from weight_audit import snapshot,fingerprint
+        if fingerprint(snapshot(model))!=report["final"]:raise ValueError("Parameter replay mismatch")
     output=infer(model,tok,prompt or report["prompt"])
     print(output)
     if not prompt and output!=report["output"]:raise ValueError("Reload changed prediction")

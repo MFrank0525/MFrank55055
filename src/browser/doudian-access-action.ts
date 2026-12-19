@@ -4,7 +4,12 @@ import { doudianHoldMessage, visibleDoudianHold, type AccessHold } from "./doudi
 
 // A transient notice may vanish while an action is waiting. Keep the stop
 // decision for this connection, including popups and newly opened shop tabs.
-const holds = new WeakMap<BrowserContext, AccessHold>();
+interface AccessSignal {
+  code?: AccessHold;
+  source?: "http-429" | "visible-element" | "unconfirmed-element" | "page-text" | "notice";
+}
+const holds = new WeakMap<BrowserContext, AccessSignal>();
+export const doudianEvidence=(context:BrowserContext)=>holds.get(context);
 const watched = new WeakSet<BrowserContext>();
 
 function isShopUrl(url: string): boolean {
@@ -12,7 +17,7 @@ function isShopUrl(url: string): boolean {
 }
 
 function checkHold(context: BrowserContext): void {
-  const code = holds.get(context);
+  const code = holds.get(context)?.code;
   if (code) throw new Error(doudianHoldMessage(code));
 }
 
@@ -22,20 +27,27 @@ export function watchDoudianAccess(context: BrowserContext): void {
   context.on("response", response => {
     if (response.status() === 429 && isShopUrl(response.url())
         && ["document", "fetch", "xhr"].includes(response.request().resourceType())) {
-      holds.set(context, "doudian_rate_limited");
+      holds.set(context, {code:"doudian_rate_limited",source:"http-429"});
     }
   });
 }
 
-export async function assertDoudianAccess(page: Page): Promise<void> {
-  const context = page.context();
-  checkHold(context);
+// Read-only view for the manual recovery window. The automated guard below stays latched.
+export async function observeDoudianAccess(page: Page): Promise<AccessSignal> {
   const snapshot = await page.evaluate(() => {
-    const challenge = Array.from(document.querySelectorAll<HTMLElement>(
+    const markers = Array.from(document.querySelectorAll<HTMLElement>(
       'iframe[src*="captcha" i], iframe[title*="安全验证"], #captcha_container, #captcha-verify-image'
-    )).some(node => {
+    )).filter(node => {
       const style = getComputedStyle(node);
       return style.visibility !== "hidden" && style.opacity !== "0" && node.getClientRects().length > 0;
+    });
+    const visible = markers.some(node=>{
+      const r=node.getBoundingClientRect();
+      if(r.width<2||r.height<2||r.bottom<=0||r.right<=0||r.left>=innerWidth||r.top>=innerHeight)return false;
+      for(let e:HTMLElement|null=node;e;e=e.parentElement){
+        if(getComputedStyle(e).opacity==="0"||getComputedStyle(e).visibility==="hidden")return false;
+      }
+      return true;
     });
     const body = document.body?.innerText || "";
     // Large forms contain help links and product text. Inspect banners and
@@ -44,10 +56,21 @@ export async function assertDoudianAccess(page: Page): Promise<void> {
       '[role="alert"],[role="dialog"],[aria-modal="true"],[class*="toast"],[class*="message-notice"],[class*="captcha"]'
     )).filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden")
       .map(node => node.innerText);
-    return { challenge, text: [body, ...notices].join("\n") };
+    return { marker:markers.length>0,visible,body,notice:notices.join("\n") };
   });
-  const code = snapshot.challenge ? "doudian_verification_required" : visibleDoudianHold(snapshot.text);
-  if (code) holds.set(context, code);
+  const notice=visibleDoudianHold(snapshot.notice),text=visibleDoudianHold(snapshot.body);
+  if(notice==="doudian_rate_limited"||text==="doudian_rate_limited")
+    return {code:"doudian_rate_limited",source:notice==="doudian_rate_limited"?"notice":"page-text"};
+  if(snapshot.visible)return {code:"doudian_verification_required",source:"visible-element"};
+  if(notice||text)return {code:notice||text,source:notice?"notice":"page-text"};
+  return snapshot.marker?{code:"doudian_verification_required",source:"unconfirmed-element"}:{};
+}
+
+export async function assertDoudianAccess(page: Page): Promise<void> {
+  const context=page.context();
+  checkHold(context);
+  const signal=await observeDoudianAccess(page);
+  if(signal.code&&!holds.has(context))holds.set(context,signal);
   checkHold(context);
 }
 

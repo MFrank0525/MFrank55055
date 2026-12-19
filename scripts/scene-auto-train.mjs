@@ -1,6 +1,7 @@
 import {POSTER_RUBRIC} from "../dist/src/autolist/poster-score-rules.js";
 import fs from "node:fs";
 import path from "node:path";
+import {createHash} from "node:crypto";
 import {spawn} from "node:child_process";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {imageDataset,trainingGap} from "../dist/src/autolist/scene-image-training.js";
@@ -50,7 +51,7 @@ export async function autoTrain(root){
   let interrupted=false;
   try{
     const child=spawn(python,["-u","scripts/scene-lora.py","--train",data.dataset],
-      {stdio:["ignore",log,log],env:{...process.env,HF_HUB_OFFLINE:"1"}});
+      {stdio:["ignore",log,log],env:{...process.env,HF_HUB_OFFLINE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
     const monitor=setInterval(()=>{
       if(modelBusy(root,120000)||inputStamp(root)!==stamp||fs.existsSync(path.join(root,"pause-training"))){
         interrupted=true;
@@ -69,6 +70,9 @@ export async function autoTrain(root){
     const {key}=read(path.join(data.dataset,"trained.json"));
     if(!/^[a-f0-9]{64}$/.test(key))throw Error("Bad adapter id");
     const report=read(path.join(root,"../adapters",key,"manifest.json"));
+    const actual=createHash("sha256").update(fs.readFileSync(path.join(root,"../adapters",key,"adapter.safetensors"))).digest("hex");
+    if(actual!==key||key===prev.lastAdapter||report.initial===report.final||!Number.isInteger(report.changed)||report.changed<1||
+       ![report.delta,report.effective].every(n=>Number.isFinite(n)&&n>0))throw Error("No verified scene weight update");
     if(report.adapter!==key||report.dataset!==data.dataset||report.train!==data.train||report.holdout!==data.holdout||
        !["train.jsonl","holdout.jsonl"].every(name=>report.files?.[name]===digest(fs.readFileSync(path.join(data.dataset,name),"utf8"))))
       throw Error("Dataset mismatch");

@@ -1,0 +1,272 @@
+"""Local Qwen adapter: predict seven bounded poster decisions. No text generation or publishing."""
+import os
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.umask(0o077)
+import hashlib
+from importlib.metadata import version
+import json
+import math
+from pathlib import Path
+import random
+import runpy
+import sys
+import tempfile
+import numpy as np
+import mlx.core as mx
+import mlx.nn as nn
+import mlx.optimizers as optim
+from mlx.utils import tree_flatten
+from weight_audit import snapshot, fingerprint, measure
+from commerce_objective import prompt_ids, balance, diagnostics
+
+core = runpy.run_path(str(Path(__file__).with_name("scene-lora.py")))
+ROOT = core["ROOT"] / "commerce"
+BASE = core["BASE"]
+VERSION = "cover-structure-qwen-v1"
+NAMES = ["style", "layout", "cue", "setting", "headline", "subtitle", "points"]
+TITLES = ["视觉风格", "图文布局", "需求线索", "场景", "主标题字数", "副标题字数", "卖点平均字数"]
+BINDING = dict(base=BASE, schema=VERSION, rank=core["RANK"], scale=core["SCALE"],
+               layers=list(core["LAYERS"]), targets=list(core["TARGETS"]))
+
+
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def read(file):
+    return json.loads(file.read_text())
+
+
+def write(file, data):
+    with tempfile.NamedTemporaryFile(dir=file.parent, mode="w", delete=False) as f:
+        json.dump(data, f, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, file)
+
+
+def verify_snapshot():
+    manifest = core["verified_manifest"]()
+    entries = [manifest["config"], *manifest["layers"]]
+    for item in entries:
+        file = core["BASE_DIR"] / "blobs" / item["digest"].replace(":", "-")
+        h = hashlib.sha256()
+        with file.open("rb") as f:
+            for block in iter(lambda: f.read(4194304), b""):
+                h.update(block)
+        if item["digest"] != "sha256:" + h.hexdigest() or item["size"] != file.stat().st_size:
+            raise ValueError("Retained base verification failed")
+    print("Verified snapshot", BASE, len(entries), flush=True)
+
+
+def check_data(data):
+    if data["base"] != BASE or data["schema"] != VERSION or list(data["fields"]) != NAMES:
+        raise ValueError("Incompatible dataset")
+    for key in ("group", "image", "id"):
+        if {x[key] for x in data["train"]} & {x[key] for x in data["holdout"]}:
+            raise ValueError("Validation leakage")
+    if len(data["train"]) < 32 or len(data["holdout"]) < 8:
+        raise ValueError("Insufficient material")
+
+
+class Task:
+    def __init__(self, tok, fields, method=None):
+        if method not in (None, "product-focus-v2"):
+            raise ValueError("Unknown task method")
+        self.focused = method == "product-focus-v2"
+        self.prompts = []
+        self.tok = tok
+        self.questions = []
+        self.mask = []
+        alphabet = "ABCDEFGH"
+        indices = [self.encode(c) for c in alphabet]
+        if any(len(ids) != 1 for ids in indices):
+            raise ValueError("Tokenizer mismatch")
+        self.tokens = mx.array([x[0] for x in indices])
+        for name, title in zip(NAMES, TITLES):
+            choices = fields[name]
+            if not 2 <= len(choices) <= len(alphabet):
+                raise ValueError("Invalid field")
+            prompt = title + " " + " ".join(a + str(b) for a, b in zip(alphabet, choices))
+            self.prompts.append(prompt)
+            self.questions.append(self.encode("\n" + prompt + " 选择："))
+            self.mask.append([0 if i < len(choices) else -1e6 for i in range(len(alphabet))])
+        self.mask = mx.array(self.mask, dtype=mx.float32)
+
+    def encode(self, text):
+        return self.tok.encode(text, add_special_tokens=False)
+
+    def sample(self, product):
+        if self.focused:
+            ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode)
+            return mx.array([ids]), mx.array(ends)
+        ids = self.encode("依据商品判断电商主图设计。每项仅选一个字母。商品：" + product[:72])
+        ends = []
+        for q in self.questions:
+            ids.extend(q)
+            ends.append(len(ids)-1)
+        # No answers in the context, including earlier fields.
+        return mx.array([ids]), mx.array(ends)
+
+    def scores(self, model, x, ends):
+        hidden = mx.take(model.model(x)[0], ends, axis=0)
+        logits = model.model.embed_tokens.as_linear(hidden) if model.args.tie_word_embeddings else model.lm_head(hidden)
+        return mx.take(logits, self.tokens, axis=-1).astype(mx.float32) + self.mask
+
+    def grade(self, model, items):
+        model.eval()
+        scores, losses = [], []
+        for row in items:
+            z = self.scores(model, *self.sample(row["product"]))
+            val = nn.losses.cross_entropy(z, mx.array(row["y"]), reduction="mean")
+            scores.append(np.asarray(z).copy())
+            losses.append(val.item())
+        scores = np.stack(scores)
+        if not np.isfinite(scores).all() or not np.isfinite(losses).all():
+            raise ValueError("Non-finite evaluation")
+        return scores, float(np.mean(losses))
+
+
+def load(model, folder):
+    report = read(folder / "report.json")
+    file = folder / "adapter.safetensors"
+    if any(report.get(k) != v for k, v in BINDING.items()) or sha(file) != report["adapter"]:
+        raise ValueError("Base, schema or adapter mismatch")
+    params = mx.load(str(file))
+    expected = dict(tree_flatten(model.trainable_parameters()))
+    if expected.keys() != params.keys() or any(v.shape != expected[k].shape for k, v in params.items()):
+        raise ValueError("Tensor mismatch")
+    model.load_weights(list(params.items()), strict=False)
+    model.eval()
+    if fingerprint(snapshot(model)) != report["final"]:
+        raise ValueError("Parameter replay mismatch")
+    return report
+
+
+def train(folder, model, task, data):
+    valid = data["holdout"]
+    baseline, before = task.grade(model, valid)
+    print("holdout before", before, flush=True)
+    core["attach"](model)
+    settings = read(folder / "settings.json")
+    reference = None
+    initial_scores = baseline
+    parent = settings.get("parent")
+    if parent:
+        if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)):
+            raise ValueError("Invalid parent")
+        prior = ROOT / "runs" / parent
+        loaded = load(model, prior)
+        if sha(prior / "dataset.json") != loaded["dataset"]:
+            raise ValueError("Invalid reference dataset")
+        prev = read(prior / "dataset.json")
+        prior_task = Task(task.tok, prev["fields"], prev.get("method"))
+        initial_scores = task.grade(model, valid)[0]
+        reference = (initial_scores if prior_task.focused == task.focused else
+                     prior_task.grade(model, valid)[0]).argmax(-1).tolist()
+    initial = snapshot(model)
+    starting = folder / "initial.safetensors"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        temp = Path(tmp) / starting.name
+        mx.save_safetensors(str(temp), dict(tree_flatten(model.trainable_parameters())))
+        os.replace(temp, starting)
+    weights = mx.array(settings["focus"], dtype=mx.float32)
+    optimizer = optim.Adam(learning_rate=0.00003)
+    def objective(m, x, ends, truth, strength):
+        z = task.scores(m, x, ends)
+        return (nn.losses.cross_entropy(z, truth) * weights * strength).mean()
+    step = nn.value_and_grad(model, objective)
+    rows = list(data["train"])
+    random.Random(42).shuffle(rows)
+    strengths = balance(rows) if task.focused else [[r["weight"]] * len(NAMES) for r in rows]
+    model.train()
+    history = []
+    for i, row in enumerate(rows):
+        value, grads = step(model, *task.sample(row["product"]), mx.array(row["y"]), mx.array(strengths[i]))
+        optimizer.update(model, grads)
+        mx.eval(model.trainable_parameters(), optimizer.state, value)
+        history.append(value.item())
+        if not math.isfinite(history[-1]):
+            raise ValueError("Non-finite training")
+        if i % 10 == 0:
+            print("step", i+1, "of", len(rows), flush=True)
+    proof = measure(initial, snapshot(model), core["SCALE"])
+    z, after = task.grade(model, valid)
+    diagnostic = rows[:min(64 if task.focused else 32,len(rows))]
+    train_z, _ = task.grade(model, diagnostic)
+    errors = (train_z.argmax(-1) != np.array([r["y"] for r in diagnostic])).mean(axis=0)
+    weight = folder / "adapter.safetensors"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        temp = Path(tmp) / weight.name
+        mx.save_safetensors(str(temp), dict(tree_flatten(model.trainable_parameters())))
+        os.replace(temp, weight)
+    checks = diagnostics(diagnostic, train_z.argmax(-1).tolist())
+    runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
+    runtime["python"] = ".".join(map(str, sys.version_info[:3]))
+    report = dict(**BINDING, **proof, runtime=runtime, method=data.get("method"), diagnostics=checks, key=data["key"], adapter=sha(weight), parent=parent,
+                  initialFile=sha(starting), dataset=sha(folder / "dataset.json"), settings=sha(folder / "settings.json"),
+                  before=before, after=after, steps=len(rows), loss=history,
+                  logitDelta=float(np.max(np.abs(z-initial_scores))), baseline=baseline.argmax(-1).tolist(),
+                  reference=reference, predictions=z.argmax(-1).tolist(), trainError=errors.tolist(),
+                  scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    write(folder / "report.json", report)
+    print("holdout after", after, "changed", proof["changed"], flush=True)
+
+
+def replay(folder, model, task, data):
+    core["attach"](model)
+    init = read(folder / "report.json")
+    if init.get("parent"):
+        parent = init["parent"]
+        if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)):
+            raise ValueError("Invalid parent")
+        load(model, folder.parent / parent)
+    starting = snapshot(model)
+    if os.environ.get("COMMERCE_VAULT_ONLY") == "1" and "initialFile" not in init:
+        mx.save_safetensors(str(folder / "reconstructed.safetensors"), dict(tree_flatten(model.trainable_parameters())))
+    report = load(model, folder)
+    if "initialFile" in report and sha(folder / "initial.safetensors") != report["initialFile"]:
+        raise ValueError("Incorrect starting weights")
+    recheck = measure(starting, snapshot(model), core["SCALE"])
+    if any(recheck[k] != report[k] for k in ("initial", "final", "total", "changed", "perTensor")) or any(
+            not math.isclose(recheck[k], report[k], rel_tol=1e-8) for k in ("delta", "effective")):
+        raise ValueError("Cold weight audit failed")
+    if report["dataset"] != sha(folder / "dataset.json") or report["settings"] != sha(folder / "settings.json"):
+        raise ValueError("Changed training inputs")
+    z, val = task.grade(model, data["holdout"])
+    if z.argmax(-1).tolist() != report["predictions"] or abs(val-report["after"]) > 1e-5:
+        raise ValueError("Cold start predictions changed")
+    proof = dict(base=BASE, key=data["key"], adapter=report["adapter"], final=report["final"],
+                 initial=recheck["initial"], changed=recheck["changed"], effective=recheck["effective"],
+                 predictions=len(z), after=val, scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    write(folder / "replay.json", proof)
+    print("verified independent reload", len(z), flush=True)
+
+
+def main():
+    mode, folder = sys.argv[1], Path(sys.argv[2]).resolve()
+    data = read(folder / "dataset.json")
+    check_data(data)
+    verify_snapshot()
+    mx.random.seed(42)
+    model, tok = core["load_base"]()
+    task = Task(tok, data["fields"], data.get("method"))
+    if mode == "train":
+        train(folder, model, task, data)
+    elif mode == "replay":
+        replay(folder, model, task, data)
+    elif mode == "predict":
+        core["attach"](model)
+        report = load(model, folder)
+        products = json.load(sys.stdin)
+        if not 0 < len(products) <= 50:
+            raise ValueError("Prediction count")
+        output = [mx.argmax(task.scores(model, *task.sample(p)), axis=1).tolist() for p in products]
+        print(json.dumps(dict(adapter=report["adapter"], decisions=output)), flush=True)
+    else:
+        raise ValueError("Unknown operation")
+
+
+if __name__ == "__main__":
+    main()

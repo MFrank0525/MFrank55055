@@ -90,8 +90,9 @@ export async function captureStore(state,signal){
 }
 export function recordFailure(state,error){
   const reason=safeError(error);
-  const hold=doudianHoldIn(reason)||reason==="login required";
-  const result={kind:state.phase,code:state.code,reason,at:Date.now(),next:Date.now()+15*60000};
+  const hold=doudianHoldIn(reason)||reason==="login required"||reason==="image rate limited";
+  const result={kind:state.phase,code:state.code,reason,at:Date.now(),next:Date.now()+15*60000,
+    source:error?.source,trace:error?.trace};
   atomicWriteJson(path.join(root,hold?"hold":"ordered-retry.json"),result);
   return hold?"hold":"retry";
 }

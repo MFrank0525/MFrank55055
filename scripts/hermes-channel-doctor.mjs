@@ -61,7 +61,7 @@ export function evaluateChannelHealth({
   };
 }
 
-function parseEnv(text) {
+export function parseEnv(text) {
   const values = {};
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();

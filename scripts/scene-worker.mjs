@@ -59,13 +59,23 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   } catch(error) {
     console.warn("Compass evidence unavailable", String(error).slice(0,180));
   }
-  await tick(library);
-  const outdated=Math.max(...["cases","feedback","pending","web-teacher/questions"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
-  if(outdated&&!modelBusy(library))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});
+  try{
+    await tick(library);
+    const outdated=Math.max(...["cases","feedback","pending","web-teacher/questions"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
+    if(outdated&&!modelBusy(library))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});
+  }catch(error){
+    console.warn("Scene learning deferred",String(error).slice(0,180));
+  }
   try {
     const {studyTick}=await import("./shop-study-worker.mjs");
     await studyTick();
   } catch {
     console.warn("Shop study deferred. Check the local study status.");
+  }
+  try{
+    const {specialistTick}=await import("./commerce-scheduler.mjs");
+    await specialistTick();
+  }catch(error){
+    console.warn("Specialist task deferred",String(error).slice(0,180));
   }
 }

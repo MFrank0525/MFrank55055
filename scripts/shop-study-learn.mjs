@@ -1,10 +1,13 @@
+import {deliveryStatus} from "./shop-study-alert.mjs";
+import {reviewFile} from "./shop-study-quality.mjs";
+import {validatedStudy} from "./shop-study-validate.mjs";
 import {render} from "./shop-study-report.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
-import {atomicWriteJson,atomicWriteFile} from "../dist/src/utils/atomic-file.js";
+import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
 import {analysisDelay} from "../dist/src/browser/analysis-pace.js";
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {digest} from "../dist/src/autolist/scene-learning.js";
@@ -29,7 +32,7 @@ export async function studyImage(img,signal){
   await delay(analysisDelay(),undefined,{signal});
   const url=imageUrl(img);
   const resp=await fetch(url,{redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(25000)])});
-  if(resp.status===429){atomicWriteJson(path.join(root,"hold"),{reason:"image rate limited",at:Date.now()});throw Error("image rate limited")}
+  if(resp.status===429)throw Object.assign(Error("image rate limited"),{source:"http-429"});
   if(!resp.ok||!/^image\/(png|jpeg|webp)/.test(resp.headers.get("content-type")||""))throw Error("unavailable cover");
   const parts=[];let total=0;
   for await(const chunk of resp.body){
@@ -82,12 +85,28 @@ export function orderedReports(state){
 }
 export function refreshReport(state,now=Date.now()){
   const selected=orderedReports(state);
-  atomicWriteFile(path.join(root,"主图学习日报.html"),render(selected,img=>load(lesson(img)),now));
+  atomicWriteFile(path.join(root,"主图学习日报.html"),render(selected,img=>load(lesson(img)),now,record=>load(reviewFile(record))));
   return selected;
+}
+// Update one verified shop at a time. A new round is not evidence that every other shop lost its orders.
+export function recentSignals(previous,selected,now){
+  const refreshed=new Set(selected.filter(s=>s.compass!==null).map(s=>s.code));
+  const keep=previous.filter(r=>!refreshed.has(r.code)&&Number.isSafeInteger(r.at)&&r.at<=now&&now-r.at<=14*day);
+  return keep;
 }
 export function rebuild(state,now=Date.now()){
   const examples=[],seen=new Set();
   const selected=refreshReport(state,now);
+  const name="profiles/recent.json";
+  const earlier=recentSignals(load(name)??[],selected,now);
+  for(const row of earlier){
+    if(!/^[a-f0-9]{64}$/.test(row.image))continue;
+    const original=load("vision/"+row.image+".json");
+    if(original?.image!==row.image)continue;
+    const study=validatedStudy(original);
+    if(study)examples.push({...row,study});
+  }
+  const carried=examples.length;
   for(const {rows} of selected){
       for(const row of rows){
         const key=row.code+"/"+row.id;
@@ -95,19 +114,22 @@ export function rebuild(state,now=Date.now()){
         seen.add(key);
         if(!priority(row))continue;
         const lessonData=load(lesson(row.img));
-        if(lessonData)examples.push({...row,image:lessonData.image,study:lessonData.study});
+        const study=validatedStudy(lessonData);
+        if(study)examples.push({...row,image:lessonData.image,study});
       }
   }
+  const refs=examples.map(({code,id,at,name,fresh,signals,image})=>({code,id,at,name,fresh,signals,image}));
+  save(name,refs);
   const index=fit(examples,now);
-  if(state.completed.length===SHOP_SPECS.length||Object.keys(index.profiles).length)storeIndex(index);
-  save("reports/"+chinaDay(now)+".json",{examples,index});
+  if(state.completed.length===SHOP_SPECS.length||Object.keys(index.profiles).length||load("quality-status.json"))storeIndex(index);
+  save("reports/"+chinaDay(now)+".json",{examples,index,carried});
   return index;
 }
 export function status(){
   const sequence=load("sequence.json");
-  const shops=orderedReports(sequence).map(({rows,...r})=>({...r,links:rows.length,studied:rows.filter(x=>load(lesson(x.img))).length}));
+  const shops=orderedReports(sequence).map(({rows,...r})=>({...r,links:rows.length,studied:r.compass===null?0:rows.filter(x=>load(lesson(x.img))).length}));
   const count=d=>fs.existsSync(path.join(root,d))?fs.readdirSync(path.join(root,d)).length:0;
-  return {shops,current:sequence?.code,phase:sequence?.phase,finished:sequence?.completed.map(s=>s.code),distinctImages:count("vision"),hold:fs.existsSync(path.join(root,"hold")),paused:fs.existsSync(path.join(root,"pause")),
+  return {shops,alert:deliveryStatus(),quality:load("quality-status.json"),current:sequence?.code,phase:sequence?.phase,finished:sequence?.completed.map(s=>s.code),distinctImages:count("vision"),hold:fs.existsSync(path.join(root,"hold")),paused:fs.existsSync(path.join(root,"pause")),
     archived:fs.existsSync(path.join(vault,"last-verified")),activeFamilies:Object.keys(loadIndex()?.profiles??{})};
 }
 export async function learnStore(state,signal,n=16){
