@@ -10,6 +10,7 @@ import {store,verifyReplay} from "./commerce-training.mjs";
 import {partitionHistory} from "./commerce-curriculum.mjs";
 import {inventory} from "./commerce-audit.mjs";
 import {checkTensors,tensorBytes} from "./commerce-tensor-audit.mjs";
+import {proposal,confirmed,secondFile} from "./shop-study-second.mjs";
 import {currentUse} from "./commerce-deployment.mjs";
 
 const sha=buf=>createHash("sha256").update(buf).digest("hex");
@@ -69,6 +70,12 @@ export function auditLearning(){
     assert.equal(s.checks.after.mean,score.after.mean);
     assert.equal(s.checks.naive.mean,score.naive.mean);
     assert.equal(s.checked,data.holdout.length);
+    if(s.method==="product-contrast-v3"){
+      assert.deepEqual(s.checks.swapped,score.swapped);
+      assert.deepEqual(s.checks.allowed,score.allowed);
+      assert.deepEqual(s.contrasts,r.contrasts);
+      assert.equal(s.steps,r.steps);
+    }
     assert.ok(!unique.has(r.final),"duplicate trained parameter set");
     unique.add(r.final);
     if(checkTensors(dir,r,init.get(r.initial)).recalculated)verifiedDeltas++;
@@ -77,6 +84,24 @@ export function auditLearning(){
       assert.equal(typeof row.qualityKey,"string");
       const proof=paired("quality/"+row.qualityKey+".json");
       assert.ok(proof.usable&&proof.image===row.image&&proof.version===s.review);
+      if(s.review==="vision-text-v2"){
+        let original=paired("vision/"+row.image+".json");
+        if(proof.parent){
+          const first=paired("quality/"+proof.parent+".json");
+          const second=paired(secondFile(proof.parent));
+          assert.equal(second.first,first.key);
+          assert.equal(second.status,"approved");
+          assert.equal(second.key,proof.key);
+          original=proposal(original,first,second.answer);
+          assert.ok(confirmed(original,first,proof));
+        }
+        assert.equal(proof.key,sha(JSON.stringify([proof.version,row.image,original.study])));
+        assert.equal(row.qualityKey,proof.key);
+        assert.equal(proof.boxes.length,proof.points.length);
+        assert.ok(proof.points.every(p=>original.study.points.includes(p)));
+        if(original.study.subtitle.trim())assert.ok(proof.subtitle?.confidence>=0.5);
+        assert.ok([proof.title,...proof.boxes].every(b=>b.confidence>=0.5&&b.parts>0));
+      }
       checks++;
     }
     evaluated+=s.checked;

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
@@ -42,7 +43,40 @@ export async function tick(root,work=services){
   return "empty";
 }
 
+// Record only a stage and code. Browser errors can contain account links or page content.
+export async function runStage(dir,stage,work){
+  const file=path.join(dir,"service-"+stage+".json");
+  const record={pid:process.pid,started:Date.now(),status:"running"};
+  const save=()=>{
+    try{atomicWriteJson(file,record)}catch{console.warn("Failed to save learning service status.")}
+  };
+  save();
+  try{
+    const status=await work();
+    record.status=typeof status==="string"&&/^[a-z][a-z -]{0,35}$/.test(status)?status:"finished";
+  }catch(error){
+    record.status="error";
+    record.location=String(error?.stack).match(/(?:shop-study|commerce|scene)-[a-z-]+\.mjs:\d+/)?.[0];
+    record.reason=error?.name==="SyntaxError"?"module-or-data":error?.code==="ENOENT"?"missing-file":"runtime";
+    console.warn(stage,"deferred. Check the local learning service status.");
+  }finally{
+    record.finished=Date.now();
+    save();
+    if(record.status==="error"){
+      try{atomicWriteJson(path.join(dir,"last-"+stage+"-error.json"),record)}catch{}
+    }
+  }
+  return record.status;
+}
+export async function pendingNotice(dir,send=async()=> (await import("./shop-study-alert.mjs")).notifyHold(dir)){
+  if(!fs.existsSync(path.join(dir,"hold")))return "none";
+  return runStage(dir,"alert",send);
+}
+
 if(process.argv[1]===fileURLToPath(import.meta.url)){
+  const service=path.join(os.homedir(),"MFrank55055-commerce");
+  // Relay a pending hold even if the browser or local model modules fail to initialize.
+  await pendingNotice(service);
   // Manual read-only batches and the scheduled teacher must not operate in parallel.
   const {active}=await import("./shop-study-collect.mjs");
   if(active())process.exit(0);
@@ -66,16 +100,6 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   }catch(error){
     console.warn("Scene learning deferred",String(error).slice(0,180));
   }
-  try {
-    const {studyTick}=await import("./shop-study-worker.mjs");
-    await studyTick();
-  } catch {
-    console.warn("Shop study deferred. Check the local study status.");
-  }
-  try{
-    const {specialistTick}=await import("./commerce-scheduler.mjs");
-    await specialistTick();
-  }catch(error){
-    console.warn("Specialist task deferred",String(error).slice(0,180));
-  }
+  await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick());
+  await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick());
 }

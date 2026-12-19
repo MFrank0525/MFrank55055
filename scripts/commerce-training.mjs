@@ -7,8 +7,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {root,vault,load,save,read,active,background,busy} from "./shop-study-collect.mjs";
-import {reviewKey} from "./shop-study-quality.mjs";
-import {validatedStudy} from "./shop-study-validate.mjs";
+import {reviewVersion} from "./shop-study-quality.mjs";
+import {verifiedLabel} from "./shop-study-validate.mjs";
 import {orderedReports} from "./shop-study-learn.mjs";
 import {reviewDeployment,currentUse} from "./commerce-deployment.mjs";
 import {planTraining,partitionHistory,cohorts,expirePerformance,refreshEvidence} from "./commerce-curriculum.mjs";
@@ -47,8 +47,8 @@ export function dataset(){
   if(digest(JSON.stringify(prior))!==digest(JSON.stringify(records)))save("training/examples.json",records);
   const now=Date.now();
   const checked=records.flatMap(row=>{
-    const study=validatedStudy(row);
-    return study?[{...expirePerformance(row,now),study,qualityKey:reviewKey(row)}]:[];
+    const checked=verifiedLabel(row);
+    return checked?[{...expirePerformance(row,now),...checked}]:[];
   });
   const data=makeSet(checked,frozen?.fold);
   if(!frozen&&needsTraining(data,{})==="ready")save("training/fold.json",{fold:data.fold,schema});
@@ -110,7 +110,7 @@ export function brief(data){
 export async function trainOne(signal){
   if(pausedState())return "paused";
   const quality=load("quality-status.json");
-  if(!quality||quality.remaining>0){
+  if(!quality||quality.version!==reviewVersion||quality.remaining>0){
     save("training/pending.json",{status:"reviewing",remaining:quality?.remaining});
     return "reviewing";
   }
@@ -156,7 +156,7 @@ export async function trainOne(signal){
     const deployment=reviewDeployment(previous.deployment,{key:data.key,adapter:r.adapter,checks},origin,data,r);
     const result={...brief(data),at,finished:Date.now(),base,schema,adapter:r.adapter,initial:r.initial,final:r.final,
       total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
-      steps:r.steps,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
+      steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
       parent,focus,diagnostics:r.diagnostics,
       status:checks.qualified?"qualified":"quarantined",active:deployment.key,deployment,
       nextFocus:r.trainError.map((v,i)=>1+Math.min(0.5,v/2+(r.diagnostics?.flat[i]?0.1:0)))};

@@ -59,7 +59,7 @@ function select(rows,max,seed,old){
 }
 
 export function planTraining(full,prior,registry=partitionHistory(prior?[prior]:[])){
-  const data={...full,review:reviewVersion,method:"product-focus-v2",population:{},excluded:0,added:0};
+  const data={...full,review:reviewVersion,method:"product-contrast-v3",population:{},excluded:0,added:0};
   for(const side of splits){
     const rows=full[side].filter(r=>!registry.conflicts(side,r));
     const old=new Set(prior?.population?.[side]??prior?.[side]?.map(sampleId)??[]);

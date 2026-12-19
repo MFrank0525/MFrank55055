@@ -1,4 +1,4 @@
-import {fields} from "./commerce-training-rules.mjs";
+import {fields,swappedProducts} from "./commerce-training-rules.mjs";
 import {day} from "../dist/src/autolist/shop-study-rules.js";
 
 export const currentUse=(use,now=Date.now())=>!!use?.key&&use.at<=now&&now-use.at<=14*day&&
@@ -19,6 +19,7 @@ export function reviewDeployment(previous,candidate,origin,data,report,now=Date.
   const fresh=data.holdout.map((r,i)=>({r,i})).filter(item=>!seen.has(item.r.image));
   if(fresh.length<20||new Set(fresh.map(item=>item.r.group)).size<3)return previous;
   const results={};
+  const swapped=swappedProducts(fresh.map(x=>x.r),fresh.map(x=>report.reference[x.i]));
   for(const key of previous.allowed){
     const idx=Object.keys(fields).indexOf(key);
     if(idx<0)throw Error("Unknown active field");
@@ -26,11 +27,11 @@ export function reviewDeployment(previous,candidate,origin,data,report,now=Date.
     const majority=counts.indexOf(Math.max(...counts));
     const score=pick=>fresh.filter(({r,i})=>r.y[idx]===pick(i)).length/fresh.length;
     results[key]={current:score(i=>report.reference[i][idx]),base:score(i=>report.baseline[i][idx]),
-      majority:score(()=>majority),distinct:new Set(fresh.map(({i})=>report.reference[i][idx])).size};
+      majority:score(()=>majority),swapped:swapped.per[key],distinct:new Set(fresh.map(({i})=>report.reference[i][idx])).size};
   }
   const allowed=previous.allowed.filter(k=>{
     const a=results[k];
-    return a.current>=0.65&&a.current>Math.max(a.majority,a.base)&&a.distinct>1;
+    return a.current>=0.65&&a.current>Math.max(a.majority,a.base,a.swapped+1e-9)&&a.distinct>1;
   });
   if(!allowed.length)return {...off("regression",fresh.length),results};
   return {...previous,reason:"rechecked",allowed,at:now,checked:fresh.length,results,

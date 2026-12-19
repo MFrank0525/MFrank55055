@@ -1,5 +1,5 @@
 import {deliveryStatus} from "./shop-study-alert.mjs";
-import {reviewFile} from "./shop-study-quality.mjs";
+import {resolveLabel} from "./shop-study-second.mjs";
 import {validatedStudy} from "./shop-study-validate.mjs";
 import {render} from "./shop-study-report.mjs";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import {LOCAL_QWEN_VISION_MODEL as model} from "../dist/src/autolist/main-image-
 import {assertLocalVisionModelAvailable,requestLocalVisionStructuredJson} from "../dist/src/autolist/local-vision-ollama-contract.js";
 import {imageUrl,validateStudy,choices,join,fit,priority,day,chinaDay} from "../dist/src/autolist/shop-study-rules.js";
 import {storeIndex,loadIndex} from "../dist/src/autolist/shop-study-store-action.js";
-import {root,vault,load,save,snapshotPath} from "./shop-study-collect.mjs";
+import {root,vault,load,save,read,snapshotPath} from "./shop-study-collect.mjs";
 
 const host="http://127.0.0.1:11434";
 const text={type:"string",maxLength:100};
@@ -85,7 +85,10 @@ export function orderedReports(state){
 }
 export function refreshReport(state,now=Date.now()){
   const selected=orderedReports(state);
-  atomicWriteFile(path.join(root,"主图学习日报.html"),render(selected,img=>load(lesson(img)),now,record=>load(reviewFile(record))));
+  atomicWriteFile(path.join(root,"主图学习日报.html"),render(selected,img=>load(lesson(img)),now,record=>{
+    const {review,lesson:item,second,reason}=resolveLabel(record);
+    if(review)return {...review,second,reason:reason??review.reason,confirmedStudy:second==="approved"?item.study:undefined};
+  }));
   return selected;
 }
 // Update one verified shop at a time. A new round is not evidence that every other shop lost its orders.
@@ -129,7 +132,12 @@ export function status(){
   const sequence=load("sequence.json");
   const shops=orderedReports(sequence).map(({rows,...r})=>({...r,links:rows.length,studied:r.compass===null?0:rows.filter(x=>load(lesson(x.img))).length}));
   const count=d=>fs.existsSync(path.join(root,d))?fs.readdirSync(path.join(root,d)).length:0;
-  return {shops,alert:deliveryStatus(),quality:load("quality-status.json"),current:sequence?.code,phase:sequence?.phase,finished:sequence?.completed.map(s=>s.code),distinctImages:count("vision"),hold:fs.existsSync(path.join(root,"hold")),paused:fs.existsSync(path.join(root,"pause")),
+  const service={};
+  for(const stage of ["study","specialist","alert"]){
+    const file=path.join(root,"service-"+stage+".json");
+    if(fs.existsSync(file))service[stage]=read(file);
+  }
+  return {shops,service,alert:deliveryStatus(),quality:load("quality-status.json"),current:sequence?.code,phase:sequence?.phase,finished:sequence?.completed.map(s=>s.code),distinctImages:count("vision"),hold:fs.existsSync(path.join(root,"hold")),paused:fs.existsSync(path.join(root,"pause")),
     archived:fs.existsSync(path.join(vault,"last-verified")),activeFamilies:Object.keys(loadIndex()?.profiles??{})};
 }
 export async function learnStore(state,signal,n=16){

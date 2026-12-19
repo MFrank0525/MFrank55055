@@ -37,7 +37,7 @@ async function observe(state,signal){
   try{
     pending=await learnStore(state,signal);
     const review=await validatePending(signal);
-    if(!pending&&review.remaining)pending=review.remaining;
+    if(!pending)pending=review.remaining||review.second.waiting;
     status="observed";
     return pending;
   }finally{

@@ -5,6 +5,8 @@ import {promisify} from "node:util";
 import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
 import {digest} from "../dist/src/autolist/scene-learning.js";
+import {priority} from "../dist/src/autolist/shop-study-rules.js";
+import {resolveLabel,revisit} from "./shop-study-second.mjs";
 import {reviewFile,reviewLabel,eligible,reviewVersion} from "./shop-study-quality.mjs";
 import {load,save,root,vault,background} from "./shop-study-collect.mjs";
 
@@ -17,10 +19,21 @@ const cover=hash=>{
   }
   throw Error("unverified cover");
 };
+export function verifiedLabel(original){
+  if(!original?.image||!original.study)return;
+  const {lesson,review}=resolveLabel(original);
+  if(eligible(lesson,review))return {study:{...lesson.study,points:review.points},qualityKey:review.key};
+}
 export function validatedStudy(lesson){
-  if(!lesson?.image||!lesson.study)return;
-  const review=load(reviewFile(lesson));
-  if(eligible(lesson,review))return {...lesson.study,points:review.points};
+  return verifiedLabel(lesson)?.study;
+}
+async function recognize(images,signal){
+  const {stdout}=await run("/usr/bin/swift",["scripts/shop-study-ocr.swift",...images],
+    {signal,timeout:90000,maxBuffer:8*1024*1024});
+  const results=stdout.trim().split("\n").map(x=>JSON.parse(x));
+  if(results.length!==images.length)throw Error("OCR batch size mismatch");
+  if(results.length>1&&results.every(x=>x===null))throw Error("Apple Vision unavailable");
+  return results;
 }
 export async function validatePending(signal,limit=240){
   const {orderedReports}=await import("./shop-study-learn.mjs");
@@ -30,10 +43,12 @@ export async function validatePending(signal,limit=240){
     if(shop.compass===null)continue;
     for(const row of shop.rows){
       const lesson=load("lessons/"+digest(row.img.split("/").pop())+".json");
-      if(!lesson||rows.has(lesson.image))continue;
+      if(!lesson)continue;
       const original=load("vision/"+lesson.image+".json");
       if(!original||original.image!==lesson.image||JSON.stringify(original.study)!==JSON.stringify(lesson.study))continue;
-      rows.set(lesson.image,{lesson:original,code:shop.code});
+      const rank=priority(row);
+      const prev=rows.get(lesson.image);
+      if(!prev||rank>prev.priority)rows.set(lesson.image,{lesson:original,code:shop.code,priority:rank});
     }
   }
   const queue=[],reasons={},counts={};
@@ -44,8 +59,7 @@ export async function validatePending(signal,limit=240){
   }
   for(const item of rows.values()){
     const prior=load(reviewFile(item.lesson));
-    if(prior)count(item.code,prior);
-    else queue.push(item);
+    if(!prior)queue.push(item);
   }
   let processed=0,failures=0;
   const batch=queue.slice(0,limit);
@@ -53,22 +67,25 @@ export async function validatePending(signal,limit=240){
     signal.throwIfAborted();
     const items=batch.slice(i,i+24);
     const images=items.map(x=>cover(x.lesson.image));
-    const {stdout}=await run("/usr/bin/swift",["scripts/shop-study-ocr.swift",...images],
-      {signal,timeout:90000,maxBuffer:8*1024*1024});
-    const results=stdout.trim().split("\n").map(x=>JSON.parse(x));
-    if(results.length!==items.length)throw Error("OCR batch size mismatch");
-    if(results.length>1&&results.every(x=>x===null))throw Error("Apple Vision unavailable");
-    for(const [j,{lesson,code}] of items.entries()){
+    const results=await recognize(images,signal);
+    for(const [j,{lesson}] of items.entries()){
       signal.throwIfAborted();
       const valid=Array.isArray(results[j]);
       if(!valid)failures++;
       const review=reviewLabel(lesson,valid?results[j]:[]);
       save(reviewFile(lesson),{...review,at:Date.now(),observations:valid?results[j].length:0});
-      count(code,review);
       processed++;
     }
   }
-  const record={version:reviewVersion,at:Date.now(),counts,reasons,processed,failures,remaining:queue.length-processed,total:rows.size};
+  const remaining=queue.length-processed;
+  const second={approved:0,unconfirmed:0,deferred:0,waiting:0};
+  if(!remaining)second.waiting=await revisit(rows.values(),signal,cover,recognize);
+  for(const {code,lesson} of rows.values()){
+    const result=resolveLabel(lesson);
+    if(result.review)count(code,result.review);
+    if(result.second)second[result.second]++;
+  }
+  const record={version:reviewVersion,at:Date.now(),counts,reasons,processed,failures,remaining,total:rows.size,second};
   save("quality-status.json",record);
   return record;
 }

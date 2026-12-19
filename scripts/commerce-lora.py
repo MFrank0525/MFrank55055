@@ -18,7 +18,7 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten
 from weight_audit import snapshot, fingerprint, measure
-from commerce_objective import prompt_ids, balance, diagnostics
+from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss
 
 core = runpy.run_path(str(Path(__file__).with_name("scene-lora.py")))
 ROOT = core["ROOT"] / "commerce"
@@ -72,9 +72,11 @@ def check_data(data):
 
 class Task:
     def __init__(self, tok, fields, method=None):
-        if method not in (None, "product-focus-v2"):
+        if method not in (None, "product-focus-v2", "product-contrast-v3"):
             raise ValueError("Unknown task method")
-        self.focused = method == "product-focus-v2"
+        self.method = method
+        self.paired = method == "product-contrast-v3"
+        self.focused = method is not None
         self.prompts = []
         self.tok = tok
         self.questions = []
@@ -99,7 +101,7 @@ class Task:
 
     def sample(self, product):
         if self.focused:
-            ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode)
+            ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode, self.paired)
             return mx.array([ids]), mx.array(ends)
         ids = self.encode("依据商品判断电商主图设计。每项仅选一个字母。商品：" + product[:72])
         ends = []
@@ -163,7 +165,7 @@ def train(folder, model, task, data):
         prev = read(prior / "dataset.json")
         prior_task = Task(task.tok, prev["fields"], prev.get("method"))
         initial_scores = task.grade(model, valid)[0]
-        reference = (initial_scores if prior_task.focused == task.focused else
+        reference = (initial_scores if prior_task.method == task.method else
                      prior_task.grade(model, valid)[0]).argmax(-1).tolist()
     initial = snapshot(model)
     starting = folder / "initial.safetensors"
@@ -176,21 +178,43 @@ def train(folder, model, task, data):
     def objective(m, x, ends, truth, strength):
         z = task.scores(m, x, ends)
         return (nn.losses.cross_entropy(z, truth) * weights * strength).mean()
+    def paired_objective(m, left, right, mask):
+        a = task.scores(m, left[0], left[1])
+        b = task.scores(m, right[0], right[1])
+        loss_a = nn.losses.cross_entropy(a, left[2]) * left[3]
+        loss_b = nn.losses.cross_entropy(b, right[2]) * right[3]
+        rank = ranking_loss(mx, a, b, left[2], right[2], mask)
+        return ((loss_a + loss_b + rank * mx.sqrt(left[3] * right[3])) * weights).mean() / 2
     step = nn.value_and_grad(model, objective)
+    pair_step = nn.value_and_grad(model, paired_objective)
     rows = list(data["train"])
     random.Random(42).shuffle(rows)
     strengths = balance(rows) if task.focused else [[r["weight"]] * len(NAMES) for r in rows]
+    def features(i):
+        return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]))
     model.train()
     history = []
-    for i, row in enumerate(rows):
-        value, grads = step(model, *task.sample(row["product"]), mx.array(row["y"]), mx.array(strengths[i]))
+    batches = list(product_pairs(rows)) if task.paired else [(i, None) for i in range(len(rows))]
+    coverage = [0] * len(NAMES)
+    seen = []
+    for i, (left, right) in enumerate(batches):
+        seen.append(left)
+        if right is None:
+            value, grads = step(model, *features(left))
+        else:
+            seen.append(right)
+            mask = contrast_mask(rows[left], rows[right])
+            coverage = [a + b for a, b in zip(coverage, mask)]
+            value, grads = pair_step(model, features(left), features(right), mx.array(mask, dtype=mx.float32))
         optimizer.update(model, grads)
         mx.eval(model.trainable_parameters(), optimizer.state, value)
         history.append(value.item())
         if not math.isfinite(history[-1]):
             raise ValueError("Non-finite training")
         if i % 10 == 0:
-            print("step", i+1, "of", len(rows), flush=True)
+            print("step", i+1, "of", len(batches), flush=True)
+    if sorted(seen) != list(range(len(rows))):
+        raise ValueError("Incomplete training pass")
     proof = measure(initial, snapshot(model), core["SCALE"])
     z, after = task.grade(model, valid)
     diagnostic = rows[:min(64 if task.focused else 32,len(rows))]
@@ -206,7 +230,7 @@ def train(folder, model, task, data):
     runtime["python"] = ".".join(map(str, sys.version_info[:3]))
     report = dict(**BINDING, **proof, runtime=runtime, method=data.get("method"), diagnostics=checks, key=data["key"], adapter=sha(weight), parent=parent,
                   initialFile=sha(starting), dataset=sha(folder / "dataset.json"), settings=sha(folder / "settings.json"),
-                  before=before, after=after, steps=len(rows), loss=history,
+                  before=before, after=after, steps=len(history), examples=len(seen), contrasts=coverage, loss=history,
                   logitDelta=float(np.max(np.abs(z-initial_scores))), baseline=baseline.argmax(-1).tolist(),
                   reference=reference, predictions=z.argmax(-1).tolist(), trainError=errors.tolist(),
                   scoreHash=hashlib.sha256(z.tobytes()).hexdigest())

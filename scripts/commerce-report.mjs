@@ -4,7 +4,7 @@ import {fileURLToPath} from "node:url";
 import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
 import {root,load} from "./shop-study-collect.mjs";
 import {library} from "../dist/src/autolist/scene-learning.js";
-import {fields,evaluate} from "./commerce-training-rules.mjs";
+import {fields,evaluate,swappedProducts} from "./commerce-training-rules.mjs";
 import {deliveryStatus} from "./shop-study-alert.mjs";
 import {cohorts} from "./commerce-curriculum.mjs";
 
@@ -15,13 +15,13 @@ const states={reviewing:"等待主图标注复核",qualified:"通过专项验收
   training:"训练或复测中",backoff:"稍后重试",yielded:"已让出资源",collecting:"样本不足",unchanged:"无变化",
   "waiting-new-samples":"等待更多样本"};
 function detail(s){
-  if(s.checks.flat&&s.cohorts)return {flat:s.checks.flat,sub:s.cohorts};
+  if(s.checks.swapped&&s.cohorts)return {flat:s.checks.flat,sub:s.cohorts,swapped:s.checks.swapped};
   try{
     const folder=path.join(library,"../commerce/runs",s.key);
     const get=f=>JSON.parse(fs.readFileSync(path.join(folder,f+".json"),"utf8"));
     const d=get("dataset"),r=get("report");
-    return {flat:evaluate(d,r).flat,sub:{sold:cohorts(d,r).sold}};
-  }catch{return {flat:[],sub:{}}}
+    return {flat:evaluate(d,r).flat,sub:s.cohorts??{sold:cohorts(d,r).sold},swapped:swappedProducts(d.holdout,r.predictions)};
+  }catch{return {flat:s.checks.flat??[],sub:s.cohorts??{}}}
 }
 function comparison(name,item){
   if(!item)return name+"未分组";
@@ -29,25 +29,29 @@ function comparison(name,item){
     (item.count<10||item.shops<2?"（样本不足）":"");
 }
 export function reportLines(s){
-  const c=s.checks,{flat,sub}=detail(s);
+  const c=s.checks,{flat,sub,swapped}=detail(s);
   const rejected=[];
-  if(!c.improved)rejected.push("未同时优于底模、训练集多数答案和当前版本并达到单项准入线");
+  if(!c.improved)rejected.push("未同时满足对照比较和单项准入条件");
+  if(c.swapped&&c.after.mean<=c.swapped.mean)rejected.push("正确商品与设计的匹配率未超过错配对照");
   if(c.shops<2)rejected.push("有近期成交证据的训练店铺少于 2 家");
   if(s.holdout<20||s.holdoutGroups<3)rejected.push("独立测试规模不足");
   if(Object.keys(fields).some(k=>c.after.per[k]<c.reference.per[k]-0.05))rejected.push("单项退步超过 5 个百分点");
   const proof=load("training/restore/"+s.key+".json");
   return ["## "+stamp(s.finished)+"　"+states[s.status],
-    "", (s.review?"已启用独立文字复核。":"本轮早于独立文字复核。")+"训练 "+s.train+" 张，独立测试 "+s.holdout+" 张，测试商品组 "+s.holdoutGroups+" 个。训练样本中有成交信号的店铺共 "+c.shops+" 家。",
+    "", (s.review==="vision-text-v2"?"已复核标题位置和卖点原文。":s.review?"已启用独立文字复核。":"本轮早于独立文字复核。")+"训练 "+s.train+" 张，独立测试 "+s.holdout+" 张，测试商品组 "+s.holdoutGroups+" 个。训练样本中有成交信号的店铺共 "+c.shops+" 家。",
     "", [comparison("近期成交",sub.sold),comparison("自然",sub.organic),comparison("搜索",sub.search)].join("。")+"。渠道可能重合。",
     "", "专项参数变化 "+s.changed.toLocaleString("en-US")+" / "+s.total.toLocaleString("en-US")+"。参数差值范数 "+s.delta.toFixed(5)+"，有效矩阵差值范数 "+s.effective.toFixed(5)+"。冷启动核对 "+s.checked+" 张。",
     "", "七项平均匹配率从 "+pct(c.before.mean)+" 到 "+pct(c.after.mean)+"，多数答案基准为 "+pct(c.naive.mean)+"。测试损失从 "+s.before.toFixed(4)+" 到 "+s.after.toFixed(4)+"。",
+    "", swapped?(c.swapped?"本轮错配对照":"历史结果补算的错配对照")+"为 "+pct(swapped.mean)+"。将其他商品组的预测换给当前商品，逐一计算匹配率后取平均。"+
+      (c.after.mean>swapped.mean+1e-9?"本轮高于错配对照。":"本轮未超过错配对照。"):"未取得错配对照数据。",
+    ...(s.contrasts?["","训练中每张图使用一次，共 "+s.steps+" 次参数更新。只在两件商品分组不同且该项标注不同的情况下计算成对差异。"]:[]),
     "", flat.length?"以下项目在本轮测试中只给出一种答案，不能证明能区分不同商品。"+flat.map(k=>dims[Object.keys(fields).indexOf(k)]).join("、")+"。":"逐项检查仍须比较准确率。",
     "", rejected.length?"隔离原因包括"+rejected.join("、")+"。":"仅允许通过逐项复核的建议作为辅助参考。",
-    "", "| 项目 | 底模 | 多数答案 | 现版或底模 | 本轮 | 常见错判（标注 → 预测） | 下轮训练系数 |",
-    "| --- | ---: | ---: | ---: | ---: | --- | ---: |",
+    "", "| 项目 | 底模 | 多数答案 | 现版或底模 | 错配对照 | 本轮 | 成对差异数 | 常见错判（标注 → 预测） | 下轮训练系数 |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
     ...Object.keys(fields).map((k,i)=>{
       const top=Object.entries(c.after.mistakes[k]??{}).sort((a,b)=>b[1]-a[1])[0];
-      return "| "+dims[i]+((c.weak.includes(k)||flat.includes(k))?"（待加强）":"")+" | "+[c.before,c.naive,c.reference,c.after].map(m=>pct(m.per[k])).join(" | ")+
+      return "| "+dims[i]+((c.weak.includes(k)||flat.includes(k))?"（待加强）":"")+" | "+[c.before,c.naive,c.reference,swapped,c.after].map(m=>m?pct(m.per[k]):"—").join(" | ")+" | "+(s.contrasts?.[i]??"—")+
         " | "+(top?top[0]+" × "+top[1]:"无")+" | "+s.nextFocus[i].toFixed(2)+" |";
     }),"",
     "- 训练前参数摘要 `"+s.initial+"`","- 训练后参数摘要 `"+s.final+"`",
@@ -71,6 +75,7 @@ export function writeReport(){
     "已完成 "+(seq?.completed.length??0)+" 家店。"+(seq?.code?"当前为 "+seq.code+" 店。":"")+
     (alert?"平台采集暂停，保留店序。飞书通知"+({sent:"已收到接口回执",retry:"等待重试",acknowledged:"已进入人工核对"}[alert.status]??"待发送")+"。离线训练只读本机已有证据。":""),
     "", quality?"本地独立文字识别已核对 "+(quality.total-quality.remaining)+" 张去重原图。其中 "+counts.reduce((s,r)=>s+r.usable,0)+" 张通过初筛，"+counts.reduce((s,r)=>s+r.disputed,0)+" 张暂不使用，"+quality.remaining+" 张待核。":"等待独立文字识别。",
+    ...(quality?.second?["","对近期成交的疑点图另行复看。修正并再验通过 "+quality.second.approved+" 张，仍有疑点 "+quality.second.unconfirmed+" 张，待复看 "+quality.second.waiting+" 张，稍后重试 "+quality.second.deferred+" 张。"]:[]),
     "", "最近任务为"+(states[pending?.status]??pending?.status??"尚未训练")+"。"+
     (job?"最近调度回执为 "+stamp(job.at)+"，"+(states[job.status]??job.status)+"。":""),
     "", obs?"最近读图批次为 "+stamp(obs.at)+"，"+obs.shop+" 店，新增权重 "+obs.changed.length+" 份，丢失 "+obs.missing.length+" 份。":"本轮尚无带权重盘点的读图回执。",

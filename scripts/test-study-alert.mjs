@@ -31,9 +31,23 @@ try{
     return "test-receipt";
   };
   const hold=path.join(tmp,"hold");
+  const {runStage,pendingNotice}=await import("./scene-worker.mjs");
+  assert.equal(await pendingNotice(tmp,()=>{throw Error("no hold")}),"none");
   assert.equal(await notifyHold(tmp,mock,100),"none");
   fs.writeFileSync(hold,JSON.stringify(fixture));
-  assert.equal(await notifyHold(tmp,mock,101),"retry");
+  assert.equal(await pendingNotice(tmp,()=>notifyHold(tmp,mock,101)),"retry");
+  const status=stage=>fs.readFileSync(path.join(tmp,"service-"+stage+".json"),"utf8");
+  assert.equal(JSON.parse(status("alert")).status,"retry");
+  const warn=console.warn;
+  console.warn=()=>{};
+  try{
+    assert.equal(await runStage(tmp,"study",()=>{throw SyntaxError("private example")}),"error");
+  }finally{console.warn=warn}
+  assert.equal(status("study").includes("private example"),false);
+  assert.equal(JSON.parse(status("study")).reason,"module-or-data");
+  assert.equal(await runStage(tmp,"study",()=>"learning"),"learning");
+  assert.equal(JSON.parse(status("study")).status,"learning");
+  assert.ok(fs.existsSync(path.join(tmp,"last-study-error.json")));
   assert.equal(deliveryStatus(tmp).status,"retry");
   assert.equal(deliveryStatus(tmp).attempts,1);
   assert.equal(await notifyHold(tmp,mock,102),"backoff");

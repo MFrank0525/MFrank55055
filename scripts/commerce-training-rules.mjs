@@ -63,7 +63,7 @@ export function sampleId(r){
 export function needsTraining(data,previous,priorRows){
   if(data.train.length<32||data.holdout.length<8||data.trainGroups<4||data.holdoutGroups<2)return "collecting";
   if(previous.key===data.key)return "unchanged";
-  if(data.review&&data.review!==previous.review)return "ready";
+  if(data.review&&data.review!==previous.review||data.method&&data.method!==previous.method)return "ready";
   if(previous.train){
     const old=priorRows&&new Set(priorRows.map(sampleId));
     const additions=data.added??(old?data.train.filter(r=>!old.has(sampleId(r))).length:data.train.length-previous.train);
@@ -96,9 +96,33 @@ function metrics(data,answers){
   }
   return {per,mean:Object.values(per).reduce((n,x)=>n+x,0)/Object.keys(per).length,mistakes};
 }
+// Exact expected accuracy after substituting the prediction for a different product group.
+// This control never changes training labels, hyperparameters or predictions.
+export function swappedProducts(rows,answers){
+  const keys=Object.keys(fields);
+  const hits=keys.map(()=>0);
+  for(const row of rows){
+    let others=0;
+    const counts=keys.map(()=>0);
+    for(const [i,other] of rows.entries()){
+      if(row.group===other.group||row.product===other.product)continue;
+      others++;
+      for(let k=0;k<keys.length;k++)if(answers[i][k]===row.y[k])counts[k]++;
+    }
+    if(!others)throw Error("Insufficient distinct products");
+    for(let k=0;k<keys.length;k++)hits[k]+=counts[k]/others;
+  }
+  const per=Object.fromEntries(keys.map((k,i)=>[k,hits[i]/rows.length]));
+  return {per,mean:Object.values(per).reduce((v,x)=>v+x,0)/keys.length};
+}
 export function evaluate(data,r){
   verifyUpdate(r);
-  if(!Number.isFinite(r.before)||!Number.isFinite(r.after)||data.key!==r.key||r.steps!==data.train.length)throw Error("mismatched run");
+  const paired=data.method==="product-contrast-v3";
+  const steps=paired?Math.ceil(data.train.length/2):data.train.length;
+  if(!Number.isFinite(r.before)||!Number.isFinite(r.after)||data.key!==r.key||r.steps!==steps)throw Error("mismatched run");
+  if(paired&&(r.method!==data.method||r.examples!==data.train.length||r.loss?.length!==steps||!r.loss.every(Number.isFinite)||
+      r.contrasts?.length!==Object.keys(fields).length||!r.contrasts.every(n=>Number.isInteger(n)&&n>=0&&n<=Math.floor(data.train.length/2))))
+    throw Error("Invalid paired training receipt");
   const majority=Object.entries(fields).map(([,vals],i)=>{
     const counts=vals.map((_,j)=>data.train.filter(row=>row.y[i]===j).length);
     return counts.indexOf(Math.max(...counts));
@@ -106,12 +130,14 @@ export function evaluate(data,r){
   const naive=metrics(data,data.holdout.map(()=>majority));
   const before=metrics(data,r.baseline),after=metrics(data,r.predictions);
   const reference=r.reference?metrics(data,r.reference):before;
+  const swapped=paired?swappedProducts(data.holdout,r.predictions):undefined;
+  const learned=(k,i)=>!paired||r.contrasts[i]>0&&after.per[k]>swapped.per[k]+1e-9;
   const flat=Object.keys(fields).filter((k,i)=>new Set(r.predictions.map(row=>row[i])).size<2);
-  const weak=Object.keys(fields).filter(k=>flat.includes(k)||after.per[k]<=naive.per[k]||after.per[k]<0.7||after.per[k]<reference.per[k]).sort((a,b)=>after.per[a]-after.per[b]);
-  const allowed=Object.keys(fields).filter(k=>!flat.includes(k)&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
-  const improved=r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean)&&allowed.length>0;
+  const weak=Object.keys(fields).filter((k,i)=>flat.includes(k)||!learned(k,i)||after.per[k]<=naive.per[k]||after.per[k]<0.7||after.per[k]<reference.per[k]).sort((a,b)=>after.per[a]-after.per[b]);
+  const allowed=Object.keys(fields).filter((k,i)=>!flat.includes(k)&&learned(k,i)&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
+  const improved=r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean,swapped?.mean??0)&&allowed.length>0;
   const shops=new Set(data.train.filter(x=>x.weight>1).map(x=>x.code));
   const qualified=improved&&shops.size>=2&&data.holdout.length>=20&&data.holdoutGroups>=3&&
     Object.keys(fields).every(k=>after.per[k]>=reference.per[k]-0.05);
-  return {naive,before,after,reference,weak,flat,allowed:qualified?allowed:[],qualified,improved,shops:shops.size};
+  return {naive,before,after,reference,weak,flat,swapped,allowed:qualified?allowed:[],qualified,improved,shops:shops.size};
 }

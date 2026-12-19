@@ -1,5 +1,5 @@
 """No GPU, network, seller records or credentials are used in this test."""
-from commerce_objective import prompt_ids, balance, diagnostics
+from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask
 
 encode = lambda text: list(text)
 product = "日常外出产品"
@@ -17,4 +17,14 @@ assert weights[0][1] < weights[-1][1]
 assert weights[-2][0] > weights[0][0]
 assert all(0 < x <= 3 for row in weights for x in row)
 assert diagnostics(rows, [[0, 1] for _ in rows])["flat"] == [True, False]
+repeated, slots = prompt_ids(product, headings, questions, encode, True)
+assert "".join(repeated).count(product) == 3
+assert all(repeated[i] == "：" for i in slots)
+batch = [dict(group=str(i // 3), product="品" + str(i), y=[i % 2, 1]) for i in range(11)]
+pairs = list(product_pairs(batch))
+assert sorted(i for pair in pairs for i in pair if i is not None) == list(range(11))
+assert len(pairs) == 6 and pairs[-1][1] is None
+assert contrast_mask(batch[0], batch[1]) == [0, 0]
+assert contrast_mask(batch[0], batch[3]) == [1, 0]
+assert contrast_mask(batch[0], {**batch[3], "product": batch[0]["product"]}) == [0, 0]
 print("Product conditioning, train-only class balancing and collapse detection passed")
