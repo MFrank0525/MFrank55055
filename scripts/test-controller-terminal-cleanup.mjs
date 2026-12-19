@@ -161,3 +161,26 @@ assert.match(
 );
 
 console.log("controller terminal cleanup rules passed");
+
+import os from "node:os";
+import path from "node:path";
+import { removeCompletedResumeJob } from "../dist/src/autolist/runtime-artifact-lifecycle.js";
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "completed-resume-"));
+try {
+  const file = path.join(fixture,"auto-listing.job.mac-feishu-real.resume.generated.json");
+  const batch = {batchComplete:true,fingerprint:"finished"};
+  const writeBatch = fingerprint => fs.writeFileSync(file,JSON.stringify({input:{feishuBatchFingerprint:fingerprint}}));
+  writeBatch("finished");
+  assert.equal(removeCompletedResumeJob(file,{...batch,batchComplete:false}),false);
+  assert.equal(removeCompletedResumeJob(file,{...batch,fingerprint:"another"}),false);
+  assert.equal(removeCompletedResumeJob(file,{...batch,fingerprint:""}),false);
+  assert.equal(fs.existsSync(file),true);
+  assert.equal(removeCompletedResumeJob(file,batch),true);
+  assert.equal(fs.existsSync(file),false);
+  assert.equal(removeCompletedResumeJob(file,batch),false);
+  fs.writeFileSync(file,"{");
+  assert.equal(removeCompletedResumeJob(file,batch),false);
+  assert.equal(fs.existsSync(file),true);
+} finally {
+  fs.rmSync(fixture,{recursive:true,force:true});
+}

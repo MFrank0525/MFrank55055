@@ -51,3 +51,15 @@ export function removeInvalidRuntimeArtifactDirs(input: {
   }
   return removed;
 }
+
+export function removeCompletedResumeJob(
+  file: string,
+  batch: { batchComplete: boolean; fingerprint: string }
+): boolean {
+  if (!batch.batchComplete || !batch.fingerprint ||
+      path.basename(file) !== "auto-listing.job.mac-feishu-real.resume.generated.json") return false;
+  const resume = readJson(file) as { input?: RuntimeArtifactIdentity } | undefined;
+  if (resume?.input?.feishuBatchFingerprint !== batch.fingerprint) return false;
+  fs.rmSync(file, { force: true });
+  return true;
+}

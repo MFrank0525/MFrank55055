@@ -203,3 +203,14 @@ assert.match(
 );
 
 console.log("shop switch structure rule passed");
+
+import { resolveShopMenuClickTimeout } from "../dist/src/business/publish-from-spu/publish-rules.js";
+const clickTimeout = new Error("locator.click: Timeout 3000ms exceeded. element is not stable; element is not visible");
+clickTimeout.name = "TimeoutError";
+assert.equal(resolveShopMenuClickTimeout(clickTimeout,"ready",0),"read_dialog");
+assert.equal(resolveShopMenuClickTimeout(clickTimeout,"loading",1),"read_dialog");
+assert.equal(resolveShopMenuClickTimeout(clickTimeout,"absent",1),"retry_menu");
+assert.equal(resolveShopMenuClickTimeout(clickTimeout,"absent",2),"throw");
+assert.equal(resolveShopMenuClickTimeout(new Error("access restricted"),"absent",0),"throw");
+assert.equal(resolveShopMenuClickTimeout(Object.assign(new Error("locator.click: Timeout 3000ms exceeded."),{name:"TimeoutError"}),"absent",0),"throw");
+assert.match(functionBody("ensureShopContextAttempt"), /clickShopSwitchEntry\(page\)[\s\S]*assertDoudianAccess\(page\)[\s\S]*waitForChooseShopSurfaceReady\(page, 1500\)[\s\S]*resolveShopMenuClickTimeout/);

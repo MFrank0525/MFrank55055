@@ -1,3 +1,4 @@
+import { removeCompletedResumeJob } from "../autolist/runtime-artifact-lifecycle.js";
 import { doudianHoldIn, doudianHoldMessage } from "../browser/doudian-access-rules.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -921,6 +922,7 @@ async function main(): Promise<void> {
 
     if (exitCode === 0 && currentBatch.batchComplete) {
       cleanupCompletedBatchArtifacts(currentBatch.fingerprint);
+      removeCompletedResumeJob(resumeJobFile, currentBatch);
       const refresh = runFeishuAssetsRefresh({ currentBatchComplete: currentBatch.batchComplete });
       if (refresh.status !== 0) {
         console.log("Feishu refresh candidate is invalid after completed batch; preserving completed batch cache.");

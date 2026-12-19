@@ -13,6 +13,7 @@ import {
 import { normalizeShopName, resolveExpectedShopName } from "./shop-name.js";
 import {
   evaluateShopSwitchMenuState,
+  resolveShopMenuClickTimeout,
   evaluateShopTargetSelectionState,
   isDoudianLoginPageText,
   isExpectedShopContext
@@ -1169,7 +1170,22 @@ async function ensureShopContextAttempt(page: Page, runtimeDir: string, shopFold
 
     let switcherClicked = false;
     if (initialSwitchDecision.action === "click_switch_entry") {
-      switcherClicked = await clickShopSwitchEntry(page);
+      try {
+        switcherClicked = await clickShopSwitchEntry(page);
+      } catch (error) {
+        rethrowDoudianHold(error);
+        if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+        await assertDoudianAccess(page);
+        const chooser = await waitForChooseShopSurfaceReady(page, 1500);
+        const recovery = resolveShopMenuClickTimeout(error, chooser, attempt);
+        if (recovery === "throw") throw error;
+        if (recovery === "retry_menu") {
+          await pressDoudianEscape(page);
+          await gotoWithTolerance(page, PLATFORM_SPU_URL, 5500 + attempt * 1500).catch(rethrowDoudianHold);
+          continue;
+        }
+        switcherClicked = true;
+      }
       if (!switcherClicked) {
         switcherClicked = await clickVisibleActionText(page, "切换组织/店铺");
       }

@@ -1426,3 +1426,15 @@ export function evaluatePublishCheckResult(input: {
 export function resolveHealthFoodPublishRules(input: HealthFoodPublishRuleInput): HealthFoodRuleDecision {
   return evaluateHealthFoodPublishRules(input);
 }
+
+export function resolveShopMenuClickTimeout(
+  error: unknown,
+  chooser: "ready" | "loading" | "absent",
+  attempt: number
+): "throw" | "read_dialog" | "retry_menu" {
+  if (!(error instanceof Error) || error.name !== "TimeoutError" ||
+      !/locator\.click: Timeout/i.test(error.message) ||
+      !/element is not (?:stable|visible)/i.test(error.message)) return "throw";
+  if (chooser !== "absent") return "read_dialog";
+  return attempt < 2 ? "retry_menu" : "throw";
+}
