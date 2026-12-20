@@ -12,6 +12,7 @@ import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
 import {SCENE_LOCATION_CONCEPTS} from "../dist/src/autolist/scene-location-rules.js";
+import {jobMode} from "./teacher-mode.mjs";
 import {profile,conversation,withTab,inspect,submit,restoreTopic,origin} from "./scene-web-browser.mjs";
 
 const read=file=>JSON.parse(fs.readFileSync(file,"utf8"));
@@ -59,7 +60,7 @@ const services={withTab,inspect,submit,restoreTopic,now:Date.now};
 const unsentPair=j=>j.kind==="scene-pair"&&j.phase==="ready"&&!j.attempted;
 const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expected-one-project-tab",
   "login-or-editor","draft-changed","page-changed","timeout","invalid-reply","manual-interruption","local-job",
-  "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
+  "mode-unavailable","not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
 
 // Diagnostics retain only the ballot shape, never chat text.
 export function ballotShape(text){
@@ -79,8 +80,19 @@ export function recoverableBallot(job,now){
     job.attempted>0&&job.attempted<=job.observed&&job.observed+5000<=job.heldAt&&job.heldAt<=now;
 }
 
+// One read-only confirmation for an observed ballot. Never let this callback
+// navigate or pick up a new ticket if the queue changed while disconnected.
+export async function settleReply(root,io=services,signal,wait=delay){
+  const waiting=webJobs(root).filter(j=>j.phase==="waiting");
+  const job=waiting[0];
+  if(waiting.length!==1||!job.observed||!job.replyHash||!job.attempted)return "idle";
+  await wait(5000+analysisDelay(),undefined,{signal});
+  if(signal?.aborted)return "yielded";
+  return webTick(root,io,signal,job);
+}
+
 // A pass sends OR reads one message. Between passes Chrome stays open without a connection.
-export async function webTick(root,io=services,signal){
+export async function webTick(root,io=services,signal,observed){
   const dir=webDirectory(root);
   const paused=()=>signal?.aborted||fs.existsSync(path.join(dir,"pause"));
   if(paused()||!fs.existsSync(path.join(dir,"questions")))return "idle";
@@ -95,6 +107,8 @@ export async function webTick(root,io=services,signal){
     // question or any hold always keeps its place, including during backoff.
     const job=held[0]??waiting[0]??jobs.find(j=>j.phase==="ready"&&!unsentPair(j))??jobs.find(unsentPair);
     if(!job)return "idle";
+    if(observed&&(job.phase!=="waiting"||!job.attempted||!job.replyHash||
+        ["key","ticket","attempted","topic","observed","replyHash"].some(k=>job[k]!==observed[k])))return "idle";
     if(job.retryAt && job.retryAt>io.now())return "backoff";
     const save=changes=>{
       Object.assign(job,changes);
@@ -126,6 +140,7 @@ export async function webTick(root,io=services,signal){
         if(paused())return "idle";
         // Home after a browser restart is recoverable once per question.
         // Never replace a chat. Re-read and verify on a separate worker pass.
+        if(observed&&io.restoreTopic&&page.url()===origin+"/")return "waiting";
         if(io.restoreTopic && page.url()===origin+"/" && !job.restoreAttempted){
           save({restoreAttempted:true});
           await io.restoreTopic(page,url);
@@ -141,10 +156,13 @@ export async function webTick(root,io=services,signal){
           if(job.attempted)throw Error("missing-receipt");
           if(!state.answer||state.generating||!state.last||state.last.includes(ticket)||state.previous.includes(ticket))
             throw Error("not-ready");
-          await io.submit(page,url,prompt,state,()=>{
+          const plan=jobMode(job);
+          await io.submit(page,url,prompt,state,mode=>{
             if(paused())throw Error("manual-interruption");
-            save({phase:"waiting",connectionFailures:0,retryAt:0,reason:null,ticket,attempted:io.now(),topic:digest(url),baseline:digest(state.last)});
-          });
+            if((io.submit===submit||mode)&&(!mode||Object.keys(plan).some(k=>mode[k]!==plan[k])))throw Error("mode-unavailable");
+            save({phase:"waiting",connectionFailures:0,retryAt:0,reason:null,ticket,attempted:io.now(),topic:digest(url),
+              ...(mode?{mode:plan}:{}),baseline:digest(state.last)});
+          },plan);
           return "waiting";
         }
         if(!job.attempted || !job.ticket || !job.baseline)throw Error("missing-receipt");
@@ -168,7 +186,7 @@ export async function webTick(root,io=services,signal){
           let receipt;
           try{
             receipt=special.receive(text,{at:io.now(),topic:job.topic,attempted:job.attempted,
-              observed:job.observed,timing:job.timing?.filter(t=>t.at<=job.attempted),reply:hash});
+              observed:job.observed,...(job.mode?{mode:job.mode}:{}),timing:job.timing?.filter(t=>t.at<=job.attempted),reply:hash});
           }catch(error){
             if(job.kind!=="scene-pair"||error.message!=="invalid-reply")throw error;
             receipt=null;

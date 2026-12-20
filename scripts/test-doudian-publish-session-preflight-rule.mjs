@@ -28,6 +28,11 @@ const doudianSessionProbeSource = publishSource.slice(
 );
 assert.match(
   doudianSessionProbeSource,
+  /options\.label === "doudian-login-recovery"[\s\S]*evaluatePlatformSpuQueryPageReadiness[\s\S]*throw new Error\("Doudian login required[\s\S]*closeCreatePagesExcept[\s\S]*page\.bringToFront/,
+  "A pending human login must be checked before closing tabs, re-focusing or navigating during recovery"
+);
+assert.match(
+  doudianSessionProbeSource,
   /const runProbe[\s\S]*ensurePlatformSpuQueryPageActive[\s\S]*try\s*\{[\s\S]*runProbe\(\)[\s\S]*finally\s*\{[\s\S]*disconnectAutomationBrowserConnections\(\)/,
   "Every read-only Doudian session probe must disconnect its CDP client and release the cross-process profile lease"
 );

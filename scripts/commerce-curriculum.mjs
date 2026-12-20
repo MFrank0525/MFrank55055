@@ -1,7 +1,7 @@
 import {day} from "../dist/src/autolist/shop-study-rules.js";
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {reviewVersion} from "./shop-study-quality.mjs";
-import {sampleId,shortTitle,readoutVersion} from "./commerce-training-rules.mjs";
+import {sampleId,shortTitle,readoutVersion,objectiveVersion} from "./commerce-training-rules.mjs";
 
 // Legacy covers remain available as structural evidence. Expired orders no longer add weight.
 export function expirePerformance(row,now){
@@ -63,7 +63,7 @@ function select(rows,max,seed,old){
 }
 
 export function planTraining(full,prior,registry=partitionHistory(prior?[prior]:[])){
-  const data={...full,review:reviewVersion,method:"product-contrast-v3",readout:readoutVersion,population:{},excluded:0,added:0};
+  const data={...full,review:reviewVersion,method:"product-contrast-v3",objective:objectiveVersion,readout:readoutVersion,population:{},excluded:0,added:0};
   const reserved=new Set();
   for(const side of splits){
     const rows=full[side].filter(r=>!registry.conflicts(side,r)&&!reserved.has(shortTitle(r.product)));
@@ -76,7 +76,7 @@ export function planTraining(full,prior,registry=partitionHistory(prior?[prior]:
     data[side]=selected;
     data[side+"Groups"]=new Set(selected.map(r=>r.group)).size;
   }
-  data.key=digest(JSON.stringify([data.review,data.method,data.readout,full.key,data.train,data.holdout,data.population]));
+  data.key=digest(JSON.stringify([data.review,data.method,data.readout,data.objective,full.key,data.train,data.holdout,data.population]));
   return data;
 }
 

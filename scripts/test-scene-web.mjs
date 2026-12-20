@@ -151,10 +151,18 @@ try{
 
   // Local fixture only. No user profile, live chat, paid generation or browser navigation by the service.
   const page=await browser.newPage();
-  await page.route("**/*",r=>r.fulfill({contentType:"text/html",body:`
+  await page.route("**/*",r=>r.fulfill({contentType:"text/html; charset=utf-8",body:`
     <a href="/a/chat/s/fixture">topic</a>
     <div class="ds-message">intro</div><div class="ds-message"><div class="ds-markdown">ready</div></div>
-    <textarea placeholder="DeepSeek"></textarea>
+    <section>
+      <textarea placeholder="DeepSeek"></textarea>
+      <div tabindex="0" aria-pressed="false"><span>深度思考</span></div>
+      <div tabindex="0" aria-pressed="true"><span>智能搜索</span></div>
+    </section>
+    <script>document.querySelectorAll("[aria-pressed]").forEach(e=>e.onclick=()=>{
+      e.setAttribute("aria-pressed",String(e.getAttribute("aria-pressed")!=="true"));
+      document.body.dataset.switches=(document.body.dataset.switches||"")+e.textContent.trim();
+    })</script>
     <script>document.querySelector("textarea").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();document.body.dataset.sent="yes"}}</script>
   `}));
   await page.goto(url);
@@ -178,7 +186,11 @@ try{
   assert.equal(await page.locator("body").getAttribute("data-sent"),null);
   await page.locator("textarea").fill("");
   let committed=0;
-  await submit(page,url,prompt,prior,()=>committed++);
+  assert.deepEqual(await page.locator("[aria-pressed]").allTextContents(),["深度思考","智能搜索"]);
+  const mode={task:"scene-design",thinking:true,search:false};
+  await submit(page,url,prompt,prior,actual=>{assert.deepEqual(actual,mode);committed++},mode);
+  assert.equal(await page.locator("body").getAttribute("data-switches"),"智能搜索深度思考");
+  assert.deepEqual(await page.locator("[aria-pressed]").evaluateAll(b=>b.map(e=>e.ariaPressed)),["true","false"]);
   assert.equal(committed,1);
   assert.equal(await page.locator("body").getAttribute("data-sent"),"yes");
   await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend",'<div role="alert">请求过于频繁</div>'));

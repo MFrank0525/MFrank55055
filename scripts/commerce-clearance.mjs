@@ -4,7 +4,7 @@ import {load} from "./shop-study-collect.mjs";
 import {currentUse} from "./commerce-deployment.mjs";
 import {fullReadout} from "./commerce-training-rules.mjs";
 import {screened,certificate} from "./commerce-forward-rules.mjs";
-import {receiptPath,course,verifyReceipt} from "./commerce-teacher.mjs";
+import {receiptPath,retainedCourse as course,verifyReceipt} from "./commerce-teacher.mjs";
 
 const hash=x=>digest(JSON.stringify(x));
 const key=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);

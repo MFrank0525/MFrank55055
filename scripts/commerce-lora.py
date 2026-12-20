@@ -19,7 +19,7 @@ import mlx.optimizers as optim
 from mlx.utils import tree_flatten
 import commerce_readout as readout
 from weight_audit import snapshot, fingerprint, measure
-from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss, panel
+from commerce_objective import anchor_loss, prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss, panel
 
 core = runpy.run_path(str(Path(__file__).with_name("scene-lora.py")))
 ROOT = core["ROOT"] / "commerce"
@@ -67,6 +67,8 @@ def check_data(data):
     for key in ("group", "image", "id"):
         if {x[key] for x in data["train"]} & {x[key] for x in data["holdout"]}:
             raise ValueError("Validation leakage")
+    if "objective" in data and (data["objective"] != "paired-anchor-v1" or data.get("readout") != readout.VERSION):
+        raise ValueError("Unknown adapter objective")
     if data.get("readout"):
         if data["readout"] not in readout.SUPPORTED or data.get("method") != "product-contrast-v3":
             raise ValueError("Unknown readout")
@@ -192,8 +194,9 @@ def fit_head(folder, model, task, rows, strengths, version_id, recall):
         temp = Path(tmp) / file.name
         mx.save_safetensors(str(temp), task.head)
         os.replace(temp, file)
-    return dict(sha=sha(file), version=version_id, rows=len(rows), tuning=selected, recall=len(recall),
-                parameters=sum(a.size for a in params.values()))
+    metadata = dict(sha=sha(file), version=version_id, rows=len(rows), tuning=selected, recall=len(recall),
+                    parameters=sum(a.size for a in params.values()))
+    return metadata, features
 
 
 def choices(model, task, products):
@@ -235,15 +238,23 @@ def train(folder, model, task, data):
         mx.save_safetensors(str(temp), dict(tree_flatten(model.trainable_parameters())))
         os.replace(temp, starting)
     weights = mx.array(settings["focus"], dtype=mx.float32)
-    optimizer = optim.Adam(learning_rate=0.00003)
-    def objective(m, x, ends, truth, strength):
+    anchored = data.get("objective") == "paired-anchor-v1"
+    optimizer = optim.Adam(learning_rate=0.00002 if anchored else 0.00003)
+    def supervised(z, truth, strength, initial):
+        ce = nn.losses.cross_entropy(z, truth) * strength
+        if anchored:
+            # The paired rank term cannot see a common preference for one label.
+            # Keep the absolute scores near their original training-only values.
+            return 0.25 * ce + anchor_loss(mx, z, initial)
+        return ce
+    def objective(m, x, ends, truth, strength, initial):
         z = task.scores(m, x, ends)
-        return (nn.losses.cross_entropy(z, truth) * weights * strength).mean()
+        return (supervised(z, truth, strength, initial) * weights).mean()
     def paired_objective(m, left, right, mask):
         a = task.scores(m, left[0], left[1])
         b = task.scores(m, right[0], right[1])
-        loss_a = nn.losses.cross_entropy(a, left[2]) * left[3]
-        loss_b = nn.losses.cross_entropy(b, right[2]) * right[3]
+        loss_a = supervised(a, left[2], left[3], left[4])
+        loss_b = supervised(b, right[2], right[3], right[4])
         rank = ranking_loss(mx, a, b, left[2], right[2], mask)
         return ((loss_a + loss_b + rank * mx.sqrt(left[3] * right[3])) * weights).mean() / 2
     step = nn.value_and_grad(model, objective)
@@ -251,10 +262,16 @@ def train(folder, model, task, data):
     rows = list(data["train"])
     random.Random(42).shuffle(rows)
     strengths = balance(rows) if task.focused else [[r["weight"]] * len(NAMES) for r in rows]
-    head = None
+    head, anchors = None, None
     if data.get("readout"):
         recall = [] if data["readout"] == "product-readout-v1" else settings["recall"]
-        head = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
+        head, frozen = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
+        if anchored:
+            anchors = mx.stack([readout.logits(mx, task.head, mx.array(x)) + task.mask for x in frozen])
+            mx.eval(anchors)
+            if not np.isfinite(np.asarray(anchors)).all():
+                raise ValueError("Invalid frozen scores")
+        del frozen
         # Hold the head fixed across the two evaluations. Only core LoRA tensors change.
         initial_scores, head["loss"] = task.grade(model, valid)
         head["predictions"] = initial_scores.argmax(-1).tolist()
@@ -265,7 +282,8 @@ def train(folder, model, task, data):
     if "classFocus" in settings:
         strengths = balance(rows, settings["classFocus"])
     def features(i):
-        return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]))
+        return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]),
+                anchors[i] if anchored else mx.array(0.0))
     model.train()
     history = []
     batches = list(product_pairs(rows)) if task.paired else [(i, None) for i in range(len(rows))]
@@ -301,7 +319,7 @@ def train(folder, model, task, data):
         os.replace(temp, weight)
     predicted = train_z.argmax(-1).tolist()
     checks = diagnostics(diagnostic, predicted)
-    checks["panel"] = "ballot-v3" if head else "named-v2"
+    checks["panel"] = "coverage-v4" if anchored else ("ballot-v3" if head else "named-v2")
     checks["trainAnswers"] = [dict(image=row["image"], prediction=guess) for row, guess in zip(diagnostic, predicted)]
     runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
     runtime["python"] = ".".join(map(str, sys.version_info[:3]))
@@ -311,6 +329,14 @@ def train(folder, model, task, data):
                   logitDelta=float(np.max(np.abs(z-initial_scores))), baseline=baseline.argmax(-1).tolist(),
                   reference=reference, predictions=z.argmax(-1).tolist(), trainError=errors.tolist(),
                   scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    if anchored:
+        index = {row["image"]: i for i, row in enumerate(rows)}
+        order = [index[row["image"]] for row in diagnostic]
+        initial_panel = np.asarray(anchors)[order]
+        checks["trainControl"] = initial_panel.argmax(-1).tolist()
+        report["objective"] = data["objective"]
+        report["anchorCount"] = len(rows)
+        report["panelShift"] = float(np.abs(train_z - initial_panel).max())
     if head:
         report["head"] = head
     if settings.get("priorProducts"):
@@ -337,7 +363,22 @@ def replay(folder, model, task, data):
             raise ValueError("Readout control mismatch")
     if os.environ.get("COMMERCE_VAULT_ONLY") == "1" and "initialFile" not in init:
         mx.save_safetensors(str(folder / "reconstructed.safetensors"), dict(tree_flatten(model.trainable_parameters())))
+    if data.get("objective"):
+        rows = list(data["train"])
+        random.Random(42).shuffle(rows)
+        diagnostic = panel(rows, 64)
+        if (init.get("objective") != data["objective"] or init.get("anchorCount") != len(rows) or
+                [r["image"] for r in diagnostic] != [r["image"] for r in init["diagnostics"]["trainAnswers"]]):
+            raise ValueError("Wrong training control")
+        control = task.grade(model, diagnostic)[0]
+        if control.argmax(-1).tolist() != init["diagnostics"]["trainControl"]:
+            raise ValueError("Training anchors mismatch")
     report = load(model, folder)
+    if data.get("objective"):
+        actual_panel = task.grade(model, diagnostic)[0]
+        if (actual_panel.argmax(-1).tolist() != [r["prediction"] for r in init["diagnostics"]["trainAnswers"]] or
+                abs(float(np.abs(actual_panel - control).max()) - init["panelShift"]) > 1e-5):
+            raise ValueError("Training diagnosis mismatch")
     if "initialFile" in report and sha(folder / "initial.safetensors") != report["initialFile"]:
         raise ValueError("Incorrect starting weights")
     recheck = measure(starting, snapshot(model), core["SCALE"])

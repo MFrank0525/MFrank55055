@@ -1,4 +1,4 @@
-import { pressDoudianEscape, assertDoudianAccess, assertDoudianWorkspace } from "../../browser/doudian-access-action.js";
+import { pressDoudianEscape, assertDoudianAccess, assertDoudianWorkspace, presentDoudianLogin } from "../../browser/doudian-access-action.js";
 import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -775,6 +775,7 @@ async function ensurePlatformSpuQueryPageActive(
   const decision = await waitForPlatformSpuQueryPageReady(page, timeoutMs);
   if (!decision.ready) {
     if (decision.issue === "Doudian login is required before publishing can continue.") {
+      await presentDoudianLogin(page);
       const error = new Error(
         `Doudian login required: open the automation browser and complete Doudian login before publishing can continue.`
       ) as QueryDiagnosticError;
@@ -798,6 +799,17 @@ export async function assertDoudianPublishSessionReady(options: {
   let hardTimeout: ReturnType<typeof setTimeout> | undefined;
   const runProbe = async (): Promise<void> => {
     const context = await launchPersistentBrowser();
+    if (options.label === "doudian-login-recovery") {
+      // The initial failed check has already displayed the prompt. Leave
+      // the original QR code and the user's in-progress login untouched.
+      for (const tab of context.pages()) {
+        if (tab.isClosed() || !tab.url().startsWith("https://fxg.jinritemai.com/")) continue;
+        const current = evaluatePlatformSpuQueryPageReadiness(await readPlatformSpuQueryPageSnapshot(tab));
+        if (current.issue === "Doudian login is required before publishing can continue.") {
+          throw new Error("Doudian login required in the existing automation window.");
+        }
+      }
+    }
     const page =
       context.pages().find((item) => !item.isClosed() && item.url().includes("/ffa/g/spu-record")) ||
       context.pages().find((item) => !item.isClosed() && !item.url().includes("/ffa/g/create")) ||

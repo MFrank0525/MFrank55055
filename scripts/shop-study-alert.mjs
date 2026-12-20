@@ -22,19 +22,24 @@ const reasons=new Map([
   ["image rate limited","平台限制了图片请求，请确认限制解除后再处理。"],
   ["login required","学习专用窗口需要重新登录，请在电脑上完成登录。"]
 ]);
-const teacherReasons=new Set(["platform-hold","login-or-editor"]);
+const teacherReasons=new Set(["platform-hold","login-or-editor","mode-unavailable"]);
+function displayLine(h){
+  if(h.display?.shown===true)return h.display.visible===false?"已将对应页面调到前台，未确认有可见弹窗。":"已将原页面调到前台，请在该窗口处理。";
+  if(h.display?.retained)return "已保留原窗口，未能确认它在前台。";
+  return h.reason==="image rate limited"?"图片请求受限，接口没有交互页面。":"未能确认原页面在前台。";
+}
 export function messageFor(h){
   if(h?.kind==="teacher"&&teacherReasons.has(h.reason)&&Number.isSafeInteger(h.at)){
-    const detail=h.reason==="platform-hold"?"出现验证、限流或弹窗提示，请按平台提示处理。":"请检查专用窗口的登录和输入框状态。";
+    const detail=h.reason==="mode-unavailable"?"未能确认本题要求的思考和搜索模式，尚未提交。":h.reason==="platform-hold"?"出现验证、限流或弹窗提示，请按平台提示处理。":"请检查专用窗口的登录和输入框状态。";
     return ["DeepSeek 主图评审已暂停",new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}),
-      detail,"本机学习继续，未获评审的专项权重不能上线。请保留原话题，不要重复发送问题或在飞书发送密码和验证码。"].join("\n");
+      detail,displayLine(h),"若未看到窗口，请在个人目录 MFrank55055-commerce 中双击「显示DeepSeek提示.command」。处理后双击「验证后继续DeepSeek.command」。","本机学习继续，未获评审的专项权重不能上线。请保留原话题，不要重复发送问题或在飞书发送密码和验证码。"].join("\n");
   }
   if(!/^(0[1-9]|1\d|20)$/.test(h?.code)||!Object.hasOwn(types,h.kind)||!Number.isSafeInteger(h.at)||!reasons.has(h.reason))return;
   const time=new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const retry=h.kind==="compass"&&h.compassRetry?
     (h.interrupted?"罗盘限流后，原店重试中断，已停止自动访问。":"罗盘限流后已关闭学习窗口，等待至少一分钟并在原店重试一次。"):"";
   return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,retry+reasons.get(h.reason),
-    "这是独立的学习窗口。若未看到提示，请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
+    displayLine(h),"这是独立的学习窗口。请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
     "保留当前店序。完成后系统会核对同一家店。不要在飞书发送验证码或密码。"].join("\n");
 }
 export function recoverable(h,state,now=Date.now()){
@@ -100,7 +105,7 @@ const inFlight=new Set();
 export async function teacherNotice(dir,jobs,send=deliver,now=Date.now()){
   const job=jobs.find(j=>j.phase==="held"&&teacherReasons.has(j.reason)&&Number.isSafeInteger(j.heldAt));
   if(!job)return "none";
-  const event={kind:"teacher",code:"web",at:job.heldAt,reason:job.reason};
+  const event={kind:"teacher",code:"web",at:job.heldAt,reason:job.reason,display:job.display};
   const location=path.join(dir,"teacher");
   fs.mkdirSync(location,{recursive:true,mode:0o700});
   const file=path.join(location,"hold");

@@ -9,8 +9,18 @@ const keys=Object.keys(fields);
 const valid=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 export const productText=(r,trial)=>trial?.readout===fullReadout?fullTitle(r.product??r.name):shortTitle(r.product??r.name);
 // Preserve prior trial identities across versions. Product input length must never weaken isolation.
-const ids=r=>[digest("image/"+r.image),digest("id/"+r.id),digest("name/"+shortTitle(r.product??r.name).replace(/\s/g,""))];
+export const listingKeys=r=>[digest("id/"+r.id),digest("name/"+shortTitle(r.product??r.name).replace(/\s/g,""))];
+const ids=r=>[digest("image/"+r.image),...listingKeys(r)];
 export const identities=rows=>[...new Set(rows.flatMap(ids))].sort();
+
+// A historical authorization without bands applied to both. The challenger
+// must retain each actual field/band combination, not just the global list.
+export function retainsScope(live,candidate){
+  if(!live)return true;
+  if(!live.allowed.every(k=>candidate?.allowed?.includes(k)))return false;
+  return ["short","long"].every(band=>
+    (live.byName?.[band]??live.allowed).every(k=>candidate.byName?.[band]?.includes(k)));
+}
 
 export function screened(run,teacher){
   const result=teacher?.result;
@@ -46,19 +56,65 @@ export function startTrial(run,teacher,data,seen,now,parent=null){
     parent:parent?{key:parent.key,adapter:parent.adapter}:null,seen:identities([...seen,...data.train,...data.holdout])};
 }
 
+// Old signed proofs only contain the catalog timestamp. Newly collected rows
+// also carry the original image observation. Never derive either from OCR,
+// the current clock, an export date, or the latest recheck.
+function clockIssue(r,trial,now){
+  if(!Number.isSafeInteger(r.at)||r.at>now)return "invalidClock";
+  if(r.at<=trial.at)return "oldCatalog";
+  if(Object.hasOwn(r,"visionAt")){
+    if(!Number.isSafeInteger(r.visionAt)||r.visionAt>now)return "invalidClock";
+    if(r.visionAt<=trial.at)return "oldImage";
+  }
+}
+
 // Select before running inference. Neither labels nor predictions are used to rank the rows.
-export function selectFresh(trial,rows,registry,now){
+export function selectFresh(trial,rows,registry,now,flow={}){
+  Object.assign(flow,{input:rows.length,oldCatalog:0,oldImage:0,invalidClock:0,invalid:0,training:0,known:0,duplicate:0,overflow:0});
+  const prior=new Set(trial.seen);
   const seen=new Set(trial.seen),eligible=[];
-  for(const r of rows.slice().sort((a,b)=>a.at-b.at||a.image.localeCompare(b.image))){
-    if(!Number.isSafeInteger(r.at)||r.at<=trial.at||r.at>now||!valid(r.image)||!valid(r.qualityKey)||
-       !valid(r.group)||!productText(r,trial)||registry.conflicts("holdout",r))continue;
+  for(const r of rows.slice().sort((a,b)=>a.at-b.at||String(a.image).localeCompare(String(b.image))||
+      String(a.id).localeCompare(String(b.id))||String(a.code).localeCompare(String(b.code)))){
+    const issue=clockIssue(r,trial,now);
+    if(issue){flow[issue]++;continue}
+    if(!valid(r.image)||!valid(r.qualityKey)||!valid(r.group)||!productText(r,trial)){flow.invalid++;continue}
+    if(registry.conflicts("holdout",r)){flow.training++;continue}
     const rowKeys=ids(r);
-    if(rowKeys.some(x=>seen.has(x)))continue;
+    if(rowKeys.some(x=>prior.has(x))){flow.known++;continue}
+    if(rowKeys.some(x=>seen.has(x))){flow.duplicate++;continue}
     rowKeys.forEach(x=>seen.add(x));
     eligible.push(r);
   }
   if(eligible.length<=128)return eligible;
   const selection=new Set();
+  // Preserve the minimum channel, shop and group coverage in each band
+  // before filling remaining slots. At most 25 rows per band are reserved.
+  const reserve=pool=>{
+    const selected=new Set();
+    const distinct=(rows,key,n)=>{
+      const values=new Set();
+      for(const r of rows){
+        if(values.has(r[key]))continue;
+        values.add(r[key]);selected.add(r);
+        if(values.size>=n)break;
+      }
+    };
+    for(const match of Object.values(cohorts)){
+      const rows=pool.filter(match);
+      distinct(rows,"code",2);
+      for(const r of rows.slice(0,3))selected.add(r);
+    }
+    distinct(pool,"code",3);
+    distinct(pool,"group",10);
+    for(const r of pool){
+      if(selected.size>=24)break;
+      selected.add(r);
+    }
+    for(const r of selected)selection.add(r);
+  };
+  reserve(eligible);
+  if(trial.readout===fullReadout)for(const band of ["short","long"])
+    reserve(eligible.filter(r=>nameBand(productText(r,trial))===band));
   // Reserve room for recent channels and for distinct product groups, even with a large backlog.
   const add=(key,limit)=>{
     const seen=new Set();
@@ -73,6 +129,7 @@ export function selectFresh(trial,rows,registry,now){
   add(r=>r.group,88);
   add(r=>r.weight>1&&r.image,112);
   add(r=>r.image,128);
+  flow.overflow=eligible.length-selection.size;
   return [...selection];
 }
 const groups=rows=>[...new Set(rows.map(r=>r.group))];
@@ -148,7 +205,7 @@ export function certificate(proof,teacher){
   if(!Number.isSafeInteger(at)||at<=trial.at||at-trial.at>14*day||
     teacher?.result?.key!==trial.key||teacher.result.adapter!==trial.adapter||trial.teacher!==hash(teacher)||
     !trial.allowed.every(k=>teacher.result.supported.includes(k))||
-    rows.some(r=>!Number.isSafeInteger(r.at)||r.at<=trial.at||r.at>at||ids(r).some(id=>seen.has(id))))
+    rows.some(r=>clockIssue(r,trial,at)||ids(r).some(id=>seen.has(id))))
     throw Error("Expired or contaminated evidence");
   const {allowed,byName}=assess(trial,rows,result);
   if(!allowed.length)return;

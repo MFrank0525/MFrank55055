@@ -2,7 +2,8 @@ import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {assertDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {checkResponse} from "./shop-study-signals.mjs";
 import {channelCheckpoint,pendingReport} from "./shop-study-recovery.mjs";
-import {day,week,channels,listingId,reviewCandidates} from "../dist/src/autolist/shop-study-rules.js";
+import {trafficTables,trafficResult} from "./shop-study-traffic.mjs";
+import {day,week,listingId,reviewCandidates} from "../dist/src/autolist/shop-study-rules.js";
 import {load,save,snapshotPath} from "./shop-study-collect.mjs";
 
 const origin="https://compass.jinritemai.com";
@@ -45,15 +46,6 @@ async function verify(q,shop,w,card=true){
     await q.waitForTimeout(900);
   }
 }
-async function traffic(page){
-  return page.locator("tr:visible").evaluateAll(ns=>ns.flatMap(n=>{
-    const td=Array.from(n.querySelectorAll("td"));
-    const indent=td[0]?.querySelector('[class*="indent-level-"]')?.className.match(/indent-level-(\d+)/);
-    if(!indent||td.length!==8)return [];
-    const val=i=>{const x=td[i].innerText.trim().split("\n")[0].replaceAll(",","");return /^\d+$/.test(x)?Number(x):null};
-    return [[td[0].innerText.trim(),Number(indent[1]),val(1),val(2),val(6)]];
-  }));
-}
 async function detail(q,shop,w,store,row,signal){
   const button=q.locator("tr:visible").filter({hasText:row.id}).getByText("查看详情",{exact:true});
   await step(q,signal,"open-detail");
@@ -81,9 +73,8 @@ async function detail(q,shop,w,store,row,signal){
     }
     identity();
     const text=await d.locator("body").innerText();
-    if(!text.includes(slash(w.from))||!text.includes(slash(w.to))||!text.includes("商品成交订单数")||
-       !text.includes("商品点击次数"))throw Error("detail date or fields missing");
-    const timed=await traffic(d);
+    if(!text.includes(slash(w.from))||!text.includes(slash(w.to)))throw Error("detail date missing");
+    const timed=await trafficTables(d);
     const natural=text.includes("搜索整体仅展示自然数据");
     await step(d,signal,"switch-traffic-channel");
     await tab.click();
@@ -93,10 +84,8 @@ async function detail(q,shop,w,store,row,signal){
     identity();
     const after=await d.locator("body").innerText();
     if(!after.includes(slash(w.from))||!after.includes(slash(w.to)))throw Error("detail period changed");
-    const bySource=await traffic(d);
-    if(bySource.some(r=>r[0].includes("投放时段")))throw Error("flow tab unchanged");
-    const metrics=channels(timed,bySource,row.cardOrders,natural);
-    return bySource.length?{metrics}:{unavailable:"no-breakdown"};
+    const bySource=await trafficTables(d);
+    return trafficResult(timed,bySource,row.cardOrders,natural&&after.includes("搜索整体仅展示自然数据"));
   }finally{if(!signal.aborted){await waitForAnalysis(d,"close-detail");await d.close().catch(()=>{})}}
 }
 function readRow(raw){

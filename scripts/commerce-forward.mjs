@@ -1,23 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import {digest,library} from "../dist/src/autolist/scene-learning.js";
-import {day} from "../dist/src/autolist/shop-study-rules.js";
 import {load,save,active,background,busy,root} from "./shop-study-collect.mjs";
 import {historyBatches,dataset,runPython,store} from "./commerce-training.mjs";
+import {fullReadout} from "./commerce-training-rules.mjs";
 import {trusted} from "./commerce-self-check.mjs";
-import {course,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
+import {retainedCourse as course,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
 import {partitionHistory} from "./commerce-curriculum.mjs";
 import {currentUse} from "./commerce-deployment.mjs";
 import {liveUse,proofPath} from "./commerce-clearance.mjs";
-import {screened,startTrial,assess,productText,selectFresh,independent,identities,certificate} from "./commerce-forward-rules.mjs";
+import {screened,startTrial,assess,productText,identities,certificate,retainsScope} from "./commerce-forward-rules.mjs";
+import {bindObservations,sampleWindow,seenCatalog} from "./commerce-forward-sampling.mjs";
+import {refreshQueue,queueFile} from "./commerce-forward-queue.mjs";
 
 const hash=x=>digest(JSON.stringify(x));
 const prefix="training/forward/";
 const pending=prefix+"pending.json",clearance="training/clearance.json",enabled="training/enabled.json";
 const decision=key=>prefix+"decisions/"+key+".json";
 const valid=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-function closeTrial(io,trial,reason,proof){
-  const info={key:trial.key,reason,at:io.now(),proof};
+function closeTrial(io,trial,reason,proof,narrower=false){
+  const last=io.read(prefix+"latest.json");
+  const info={key:trial.key,reason,at:io.now(),proof,...(narrower?{narrower:true}:{}),
+    ...(last?.key===trial.key&&last.size?{frozenAt:trial.at,lastSize:last.size}:{})};
   io.write(decision(trial.key),info);
   io.write(pending,{});
   io.write(prefix+"latest.json",info);
@@ -30,34 +34,43 @@ function withdraw(io,use,reason,proof){
 function currentCohort(){
   const full=dataset();
   const snapshots=load("training/examples.json")??[];
-  const dates=new Map(snapshots.map(r=>[r.code+"/"+r.id+"/"+r.image,r.at]));
-  const rows=full.holdout.map(r=>({...r,at:dates.get(r.code+"/"+r.id+"/"+r.image)}));
   const prior=historyBatches();
-  return {rows,registry:partitionHistory(prior),seen:[...snapshots,...prior.flatMap(b=>[...b.train,...b.holdout])]};
+  return {...bindObservations(full,snapshots,load),registry:partitionHistory(prior),
+    seen:[...snapshots,...prior.flatMap(b=>[...b.train,...b.holdout])]};
 }
 const local={
   read:load,write:save,now:Date.now,live:liveUse,cohort:currentCohort,
+  catalogSeen:at=>seenCatalog(root,at,load,save),
+  receipts(){
+    const dir=path.join(root,"training/teacher");
+    if(!fs.existsSync(dir))return [];
+    return fs.readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).map(f=>({key:f.slice(0,-5)}));
+  },
   enroll(key,teacher,seen,parent){
     const {run,data,exam}=course(key);
     verifyReceipt(exam,teacher);
     if(run.parent!==(parent?.key??null))return;
     return startTrial(run,teacher,data,seen,Date.now(),parent);
   },
-  async infer(mode,key,signal,products){
-    if(!valid(key))throw Error("Invalid candidate");
-    return JSON.parse(await runPython(mode,path.join(store,"runs",key),signal,products));
-  }
+  infer:inferTrial
 };
+export async function inferTrial(mode,key,signal,products){
+  if(!valid(key)||!["compare","predict"].includes(mode))throw Error("Invalid candidate");
+  return JSON.parse(await runPython(mode,path.join(store,"runs",key),signal,products));
+}
 
 // Freeze both the candidate and the first adequate subsequent batch. Interrupted evaluations
 // reuse that exact batch. Labels and channel data are never arguments to the inference worker.
 export async function examineTrial(trial,cohort,signal,io=local){
   const file=prefix+"locked/"+hash(trial)+".json";
   const frozen=io.read(file);
-  const rows=frozen?.rows??selectFresh(trial,cohort.rows,cohort.registry,io.now());
-  const size=independent(rows);
+  if(io.catalogSeen){
+    trial={...trial,seen:[...new Set([...trial.seen,...io.catalogSeen(trial.at)])].sort()};
+    if(frozen?.boundary&&hash(trial.seen)!==frozen.boundary)throw Error("Changed catalog boundary");
+  }
+  const {rows,size}=sampleWindow(trial,cohort,io.now(),frozen);
   if(!size.ready)return {size};
-  if(!frozen)io.write(file,{at:io.now(),rows});
+  if(!frozen)io.write(file,{at:io.now(),rows,boundary:hash(trial.seen)});
   if(rows.some(r=>cohort.registry.conflicts("holdout",r)))throw Error("Prior training overlap");
   const products=rows.map(r=>productText(r,trial));
   signal.throwIfAborted();
@@ -105,34 +118,37 @@ export async function progress(signal,io=local){
       }
     }else io.write(prefix+"monitor.json",{key:live.key,reason:"monitoring",size:result.size,at:live.at});
   }
-  let trial=io.read(pending);
+  let trial=io.read(pending),closed;
   if(trial?.key){
-    if(trial.key===live?.key){closeTrial(io,trial,"passed",live.proof);return "passed"}
     const enrolled=io.read("training/history/"+trial.key+".json");
-    if(trial.readout||enrolled?.readout||enrolled?.checks?.control){
-      const eligible=screened(enrolled,io.read(receiptPath(trial.key)));
-      if(trial.allowed.some(k=>!eligible.includes(k))){
-        closeTrial(io,trial,"insufficient-contrast");
-        return "insufficient-contrast";
-      }
+    if(trial.key===live?.key)closed="passed";
+    else{
+      const evidence=io.read(receiptPath(trial.key)),eligible=screened(enrolled,evidence);
+      if(trial.readout!==fullReadout||enrolled?.readout!==fullReadout||!evidence||hash(evidence)!==trial.teacher||
+          trial.adapter!==enrolled.adapter||trial.allowed.some(k=>!eligible.includes(k)))closed="insufficient-contrast";
     }
-    if(!currentUse(trial,io.now())||(trial.parent?.key??null)!==(live?.key??null)){
-      closeTrial(io,trial,"expired");
-      return "expired";
+    if(!closed&&(!currentUse(trial,io.now())||(trial.parent?.key??null)!==(live?.key??null)))closed="expired";
+    if(closed){
+      closeTrial(io,trial,closed,closed==="passed"?live.proof:undefined);
+      trial=null;
     }
-  }else{
-    const newest=io.read("training/latest-teacher.json");
-    if(!newest||!valid(newest.key)||io.read(decision(newest.key)))return "idle";
-    const teacher=io.read(receiptPath(newest.key));
-    if(!teacher||hash(teacher)!==newest.receipt)throw Error("Unverified answer");
-    const run=io.read("training/history/"+newest.key+".json");
-    if(run?.checks.qualified)trial=io.enroll(newest.key,teacher,samples().seen,live);
-    if(!trial?.key){
-      const status=run?.checks.qualified?"not-supported":"failed-screen";
-      closeTrial(io,newest,status);
-      return status;
+  }
+  const queue=refreshQueue(io,trial,live);
+  while(!trial?.key&&queue.items.length){
+    const next=queue.items.shift();
+    const teacher=io.read(receiptPath(next.key));
+    if(!teacher||hash(teacher)!==next.receipt)throw Error("Unverified answer");
+    // Bind the seen set only when this candidate actually gets its turn.
+    trial=io.enroll(next.key,teacher,samples().seen,live);
+    if(!trial?.key||trial.readout!==fullReadout){
+      closeTrial(io,next,"not-supported");closed="not-supported";trial=null;continue;
     }
     io.write(pending,trial);
+  }
+  io.write(queueFile,{items:queue.items});
+  if(!trial?.key){
+    if(!closed&&queue.last)io.write(prefix+"latest.json",queue.last);
+    return closed??queue.last?.reason??"idle";
   }
   const result=await examineTrial(trial,samples(),signal,io);
   if(!result.id){
@@ -140,9 +156,12 @@ export async function progress(signal,io=local){
     return "waiting";
   }
   signal.throwIfAborted();
-  if(result.use)io.write(clearance,result.use);
-  const reason=result.use?"passed":"rejected";
-  closeTrial(io,trial,reason,result.id);
+  // Only replacements must preserve scope. The monitor above must still
+  // remove an incumbent's own regressions as soon as they are measured.
+  const narrower=!!result.use&&!retainsScope(live,result.use);
+  if(result.use&&!narrower)io.write(clearance,result.use);
+  const reason=result.use&&!narrower?"passed":"rejected";
+  closeTrial(io,trial,reason,result.id,narrower);
   return reason;
 }
 

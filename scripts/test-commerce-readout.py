@@ -48,4 +48,16 @@ for bad in ([("unseen", 0)], focus * 2, [("47", 7)]):
         raise AssertionError("Invalid correction accepted")
     except ValueError:
         pass
+# A constant class offset must cost something even when the contrast cancels.
+from commerce_objective import anchor_loss
+base = np.array([[0.2, 1.1, -1e6], [2.0, 0.3, -0.1]])
+assert np.allclose(anchor_loss(np, base, base), [0, 0])
+assert np.allclose(anchor_loss(np, base + 0.5, base), [0, 0])
+shifted = base.copy()
+shifted[:, 0] += 0.5
+assert np.all(anchor_loss(np, shifted, base) > 0)
+assert np.allclose(anchor_loss(np, shifted, base), [0.125, 1 / 6])
+masked = base.copy()
+masked[0, 2] = -900000
+assert np.allclose(anchor_loss(np, masked, base), [0, 0])
 print("Grouped readout training, distinct product decisions and invalid inputs passed")

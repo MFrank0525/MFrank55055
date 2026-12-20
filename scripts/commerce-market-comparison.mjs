@@ -4,7 +4,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import {digest,library} from "../dist/src/autolist/scene-learning.js";
-import {overview,snapshot,evaluate,outcomes,compareWeeks} from "../dist/src/autolist/scene-compass.js";
+import {fileURLToPath} from "node:url";
+import {weeklyEvidence,weeklyLines,missingControls} from "./commerce-market-weekly.mjs";
+import {overview,evaluate,outcomes,compareWeeks} from "../dist/src/autolist/scene-compass.js";
 import {day,listingId,chinaDay} from "../dist/src/autolist/shop-study-rules.js";
 
 const count=n=>Number.isSafeInteger(n)&&n>=0;
@@ -50,21 +52,34 @@ export function summarizePairs(rows,weeks){
 }
 
 export function marketComparisons(dir=library){
-  const weeks=overview(dir).length;
+  const completed=dir===library?fileURLToPath(new URL("../data/auto-listing/completed-products",import.meta.url)):
+    path.join(dir,"completed-products");
+  const {weekly,weeks,bound}=weeklyEvidence(dir,completed,overview(dir));
   const folder=path.join(dir,"comparisons");
-  if(!fs.existsSync(folder))return summarizePairs([],weeks);
+  let unverified=0;
   // Verify checksums, ownership, identity, archived image set and daily conflicts.
   outcomes(dir);
-  const pairs=[];
-  for(const file of fs.readdirSync(folder).filter(n=>n.endsWith(".json")).sort()){
+  const pairs=[],records=new Map();
+  const files=fs.existsSync(folder)?fs.readdirSync(folder):[];
+  for(const file of files.filter(n=>n.endsWith(".json")).sort()){
     const {old,next,checksum}=JSON.parse(fs.readFileSync(path.join(folder,file),"utf8"));
     if(checksum!==digest(JSON.stringify([old,next])))throw Error("Market pair checksum");
     const check=evaluate(dir,old,next);
-    const pair=inspectPair(old,next,snapshot(dir,old.week),snapshot(dir,next.week));
+    const pair=inspectPair(old,next,weeks.get(old.week).data,weeks.get(next.week).data);
+    const record=weeks.get(next.week).records.get(pair.listing);
+    if(!bound(next)||old.set!==undefined&&!bound(old)){
+      unverified++;
+      record.issues.push("unverified-publication");
+      continue;
+    }
+    records.set(pair,record);
     if(check.result!==pair.result&&pair.result!=="insufficient")throw Error("Market metrics disagree");
     pairs.push(pair);
   }
-  return summarizePairs(pairs,weeks);
+  const result=summarizePairs(pairs,weekly.length);
+  for(const [pair,record] of records)record.comparison=result.pairs.includes(pair)?pair.result:"overlap";
+  missingControls(weekly);
+  return {...result,weekly,unverified};
 }
 
 export function comparisonLines(c){
@@ -72,6 +87,8 @@ export function comparisonLines(c){
   const lines=["主店已核对 "+c.weeks+" 份完整周报。同商品相邻两周换图对照 "+c.pairs.length+
     " 组，观察到改善 "+c.win+" 组、下降 "+c.loss+" 组、未分胜负 "+c.mixed+" 组、数据不足 "+c.insufficient+
     " 组。另有 "+c.overlap+" 组窗口重叠，不重复计数。"];
+  lines.push(...weeklyLines(c.weekly));
+  if(c.unverified)lines.push("另有 "+c.unverified+" 组无法重新确认发布图片归属，已排除。");
   const last=c.pairs.filter(p=>p.result!=="insufficient").at(-1);
   if(last){
     const pct=x=>(x*100).toFixed(2)+"%";

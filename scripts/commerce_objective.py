@@ -36,6 +36,15 @@ def contrast_mask(left, right):
     return [int(distinct and a != b) for a, b in zip(left["y"], right["y"])]
 
 
+def anchor_loss(mx, current, initial):
+    """Keep the original differences between valid classes, ignoring a common offset."""
+    active = initial > -100000
+    delta = mx.where(active, current - initial, 0.0)
+    mean = mx.sum(delta, axis=-1, keepdims=True) / mx.maximum(mx.sum(active, axis=-1, keepdims=True), 1)
+    centered = mx.where(active, delta - mean, 0.0)
+    return mx.sum(centered * centered, axis=-1)
+
+
 def ranking_loss(mx, a, b, left, right, mask):
     # Compare correct and swapped assignments. A shared class bias cancels exactly.
     diff = a - b

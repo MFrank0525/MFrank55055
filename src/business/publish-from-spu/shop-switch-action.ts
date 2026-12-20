@@ -1,5 +1,5 @@
 import { beforeShopStep } from "../../browser/analysis-pace.js";
-import { pressDoudianEscape, assertDoudianAccess } from "../../browser/doudian-access-action.js";
+import { pressDoudianEscape, assertDoudianAccess, presentDoudianLogin } from "../../browser/doudian-access-action.js";
 import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -165,7 +165,9 @@ async function confirmDoudianLoginRequired(page: Page): Promise<boolean> {
   await beforeShopStep(page);
   await gotoWithTolerance(page, PLATFORM_SPU_URL, 5000).catch(rethrowDoudianHold);
   await page.waitForTimeout(1500);
-  return isDoudianLoginRequired(page);
+  if (!(await isDoudianLoginRequired(page))) return false;
+  await presentDoudianLogin(page);
+  return true;
 }
 
 async function dismissKnownShopSwitchInformationalOverlay(page: Page): Promise<boolean> {

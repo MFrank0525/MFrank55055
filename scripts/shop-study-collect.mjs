@@ -6,7 +6,7 @@ import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay} from "../dist/src/autolist/shop-study-rules.js";
-import {clearCompassRetry,visitCompass} from "./shop-study-throttle.mjs";
+import {clearCompassRetry,visitCompass,compassRetry} from "./shop-study-throttle.mjs";
 import {nextFailure} from "./shop-study-recovery.mjs";
 import {inShop,collectListings} from "./shop-study-browser.mjs";
 import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
@@ -76,12 +76,13 @@ const safeError=error=>{
   return doudianHoldIn(m)||(/login required|登录|扫码/i.test(m)?"login required":
     /timeout/i.test(m)?"timeout "+(String(error.stack).match(/shop-study-[a-z]+\.mjs:\d+/)?.[0]||""):m.split("\n")[0].replace(/https?:\S+/g,"[page]").slice(0,110));
 };
-export async function captureStore(state,signal){
+export async function captureStore(state,signal,windowOptions={}){
   const shop=SHOP_SPECS.find(s=>s.shopCode===state.code);
   const kind=state.phase;
   if(!shop||!["catalog","compass"].includes(kind))throw Error("invalid study step");
   const capture=kind==="catalog"?collectListings:(await import("./shop-study-compass.mjs")).collectCompass;
-  const visit=()=>inShop(shop,signal,page=>capture(page,shop,signal));
+  const visit=()=>inShop(shop,signal,page=>capture(page,shop,signal),{...windowOptions,
+    retry:kind==="compass"&&compassRetry(root)?.retryAt!==undefined});
   const data=kind==="catalog"?await visit():await visitCompass(state,signal,visit,{dir:root,ready:()=>{
     const current=load("sequence.json");
     return !busy()&&fs.existsSync(path.join(root,"signed-in"))&&current?.phase==="compass"&&
@@ -106,11 +107,8 @@ export function recordFailure(state,error,dir=root){
   const at=Date.now(),retry=path.join(dir,"ordered-retry.json");
   const prior=!hold&&fs.existsSync(retry)?read(retry):null;
   const result={kind:state.phase,code:state.code,reason,at,...nextFailure(prior,state,at),
-    source:error?.source,trace:error?.trace};
-  if(failed){
-    result.compassRetry=failed;
-    result.interrupted=error.message==="compass_retry_interrupted";
-  }
+    source:error?.source,trace:error?.trace,...(hold&&error.display?{display:error.display}:{}),
+    ...(failed?{compassRetry:failed,interrupted:error.message==="compass_retry_interrupted"}:{})};
   if(error.retryAfter>result.next)result.next=error.retryAfter;
   if(!hold)save("failures/"+at+".json",result);
   atomicWriteJson(hold?path.join(dir,"hold"):retry,result);

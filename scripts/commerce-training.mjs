@@ -113,7 +113,7 @@ export function verifyReplay(data,folder){
 }
 export function brief(data){
   return {key:data.key,fold:data.fold,train:data.train.length,holdout:data.holdout.length,
-    review:data.review,method:data.method,readout:data.readout,practice:data.practice,teacher:data.teacher,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
+    review:data.review,method:data.method,objective:data.objective,readout:data.readout,practice:data.practice,teacher:data.teacher,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
     trainGroups:data.trainGroups,holdoutGroups:data.holdoutGroups};
 }
 export function historyBatches(){

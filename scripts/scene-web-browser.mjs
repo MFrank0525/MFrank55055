@@ -1,3 +1,4 @@
+import {applyMode,checkMode} from "./teacher-mode.mjs";
 import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import fs from "node:fs";
 import {fileURLToPath} from "node:url";
@@ -46,6 +47,7 @@ export async function withTab(work){
 const throttled=new WeakSet();
 const editor='textarea[placeholder*="DeepSeek"]:visible';
 export async function inspect(page,url){
+  if([origin+"/sign_in",origin+"/login"].includes(page.url().split("?")[0]))throw Error("login-or-editor");
   if(page.url()!==url)throw Error("wrong-topic");
   const state=await page.evaluate(()=>{
     const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden";
@@ -55,8 +57,10 @@ export async function inspect(page,url){
     const messages=[...document.querySelectorAll(".ds-message")].filter(visible);
     const last=messages.at(-1);
     const text=last?.innerText?.trim()??"";
-    const code=last?.querySelectorAll(".ds-markdown pre code");
-    const plain=code?.length===1?code[0].textContent:last?.querySelector(".ds-markdown")?.innerText;
+    // Deep thinking can render a separate markdown block before the final answer.
+    const final=last?[...last.querySelectorAll(".ds-markdown")].filter(visible).at(-1):undefined;
+    const code=final?.querySelectorAll("pre code");
+    const plain=code?.length===1?code[0].textContent:final?.innerText;
     return {
       blocked:notices.some(n=>n.matches('iframe,[class*=captcha],[role=dialog]'))||
         /验证|频繁|繁忙|稍后再试|登录|网络异常/.test(notice)||
@@ -66,7 +70,7 @@ export async function inspect(page,url){
       count:messages.length, last:text.slice(-12000),
       previous:messages.at(-2)?.innerText?.trim()?.slice(-12000)??"",
       replyText:plain?.trim()?.slice(0,12000),
-      answer:!!last?.querySelector(".ds-markdown")
+      answer:!!final
     };
   });
   if(throttled.has(page)||state.blocked)throw Error("platform-hold");
@@ -102,7 +106,7 @@ export async function restoreTopic(page,url){
 
 // Input and submission are two distinct stages. Allow the page to settle,
 // then recheck the exact draft, topic and last message before sending once.
-export async function submit(page,url,prompt,expected,beforeSend){
+export async function submit(page,url,prompt,expected,beforeSend,plan){
   const input=page.locator(editor);
   const check=async draft=>{
     const now=await inspect(page,url);
@@ -111,13 +115,17 @@ export async function submit(page,url,prompt,expected,beforeSend){
       await page.locator('[class*="attachment"]:visible,[class*="file-card"]:visible').count())throw Error("draft-changed");
   };
   await check("");
+  const modes=plan?(await import("./teacher-mode-controls.mjs")).controls(page,()=>check("")):null;
+  if(plan)await applyMode(plan,modes);
   await waitForAnalysis(page,"input");
   await check("");
+  if(plan)await checkMode(plan,modes);
   await input.fill(prompt,{timeout:5000});
   await waitForAnalysis(page,"submit");
   await check(prompt);
   if(page.url()!==url)throw Error("wrong-topic");
-  beforeSend();
+  const selected=plan?await checkMode(plan,{...modes,guard:()=>check(prompt)}):undefined;
+  beforeSend(selected);
   await input.press("Enter",{timeout:5000});
   await page.waitForTimeout(1800);
   if(throttled.has(page))throw Error("platform-hold");

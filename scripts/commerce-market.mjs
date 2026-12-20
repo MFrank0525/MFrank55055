@@ -2,12 +2,14 @@
 // shaped like a training row, a verified scene, or a production recommendation.
 import fs from "node:fs";
 import path from "node:path";
+import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {cursor,day,join,imageUrl,validateStudy} from "../dist/src/autolist/shop-study-rules.js";
 import {root,vault,load,snapshotPath} from "./shop-study-collect.mjs";
 import {resolveLabel,secondFile} from "./shop-study-second.mjs";
 import {reviewKey,reviewVersion,eligible} from "./shop-study-quality.mjs";
+import {observation,observationLines} from "./commerce-market-observations.mjs";
 import {marketComparisons,comparisonLines} from "./commerce-market-comparison.mjs";
 
 const hash=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
@@ -68,7 +70,7 @@ function inspectShop({code,at},get,verify,now){
      !catalog.rows.every(x=>x.shop===catalog.shop)||new Set(catalog.rows.map(x=>x.id)).size!==catalog.rows.length)
     throw Error("Unverified market snapshot");
   const rows=join(catalog,report);
-  const result={code,status:"ok",from:report.from,to:report.to,...counts()},materials=[];
+  const result={code,status:"ok",from:report.from,to:report.to,...counts()},materials=[],observations=[];
   const matches=new Map(rows.filter(r=>r.signals.cardOrders>0).map(x=>[x.id,x]));
   for(const signal of report.rows){
     if(!signal.cardOrders)continue;
@@ -76,6 +78,7 @@ function inspectShop({code,at},get,verify,now){
     if(n!=null&&(!Number.isSafeInteger(n)||n<0||n>signal.cardOrders))throw Error("Invalid natural search orders");
     const row=matches.get(signal.id);
     const evidence=row?classify(row,get,verify):null;
+    observations.push(observation(result,signal,evidence));
     if(evidence?.material)materials.push(evidence.material);
     for(const [group,orders] of [[result.paid,signal.cardOrders],[result.naturalSearch,n]]){
       if(!orders)continue;
@@ -87,21 +90,22 @@ function inspectShop({code,at},get,verify,now){
       if(evidence.material)group.partial++;
     }
   }
-  return {...result,materials,shop:catalog.shop};
+  return {...result,materials,observations,shop:catalog.shop};
 }
 
 export function marketEvidence({get=load,verify=intact,compare=marketComparisons,now=Date.now()}={}){
   const state=get("sequence.json");
-  const shops=[],totals=counts(),materials=new Map(),seen=new Set();
+  const shops=[],observations=[],totals=counts(),materials=new Map(),seen=new Set();
   if(state){
     cursor(state,now);
     const order=[...state.completed,...(state.at&&state.code?[state]:[])];
     for(const entry of order){
       try{
-        const {materials:parts,shop,...item}=inspectShop(entry,get,verify,now);
+        const {materials:parts,observations:records,shop,...item}=inspectShop(entry,get,verify,now);
         if(item.status==="ok"){
           if(seen.has(shop))throw Error("Duplicate shop");
           seen.add(shop);
+          observations.push(...records);
           for(const key of Object.keys(totals))for(const field of Object.keys(totals[key]))
             totals[key][field]+=item[key][field];
           for(const part of parts){
@@ -115,10 +119,10 @@ export function marketEvidence({get=load,verify=intact,compare=marketComparisons
   }
   let comparison;
   try{comparison=compare()}catch{comparison=null}
-  return {shops,totals,materials:[...materials.values()],comparison};
+  return {shops,totals,observations,materials:[...materials.values()],comparison};
 }
 
-export function marketLines({shops,totals,materials,comparison}){
+export function marketLines({shops,totals,observations,materials,comparison}){
   const lines=["","## 成交主图核验与换图效果",""];
   const summary=(label,v)=>label+"有 "+v.links+" 条链接、"+v.orders+" 单。商品及主图匹配 "+v.matched+
     " 条，整图标注通过 "+v.verified+" 条。其余匹配图中，主标题未确认 "+v.headline+" 条，版式冲突 "+
@@ -134,5 +138,13 @@ export function marketLines({shops,totals,materials,comparison}){
   if(!shops.length)lines.push("本轮尚无已核实店铺，等待商品管理与罗盘报表。");
   const pending=shops.filter(s=>s.status!=="ok").map(s=>s.code);
   if(pending.length)lines.push("","未计入的店铺有 "+pending.join("、")+"，等待完整报表或身份核验。");
-  return [...lines,"",...comparisonLines(comparison),""];
+  return [...lines,...observationLines(observations),"",...comparisonLines(comparison),"",
+    "本地逐商品复核可运行 `node scripts/commerce-market.mjs --json`，仅输出脱敏记录。",""];
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  const result=marketEvidence();
+  const {materials,...redacted}=result;
+  console.log(process.argv.includes("--json")?JSON.stringify(redacted):marketLines(result).join("\n"));
+  if(!result.comparison||result.shops.some(s=>s.status==="unverified"))process.exitCode=1;
 }

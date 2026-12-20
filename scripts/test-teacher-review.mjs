@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {digest} from "../dist/src/autolist/scene-learning.js";
+import {webDirectory} from "../dist/src/autolist/scene-web-queue.js";
+import {handleTeacher,installTeacherReview} from "./teacher-review.mjs";
+import {messageFor} from "./shop-study-alert.mjs";
+const root=fs.mkdtempSync(path.join(os.tmpdir(),"platform-notice-"));
+const dir=webDirectory(root),key=digest("queued"),url="https://chat.deepseek.com/a/chat/s/fixture";
+const file=path.join(dir,"questions",key+".json");
+let held={key,caseId:key,phase:"held",reason:"platform-hold",heldAt:300,attempted:150,topic:digest(url),ticket:"c".repeat(24)};
+let alerts=0,reads=0;
+const io={now:()=>400,withTab:async cb=>cb({url:()=>url}),show:async()=>{alerts++;return {shown:true}},
+  confirm:async()=>{reads++;return false}};
+const processJob=(action="display",ops=io)=>handleTeacher(root,action,undefined,ops);
+const read=()=>JSON.parse(fs.readFileSync(file,"utf8"));
+const reset=(other={})=>fs.writeFileSync(file,JSON.stringify({...held,...other}));
+try{
+  installTeacherReview(root);installTeacherReview(root);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(path.join(dir,"topic.json"),JSON.stringify({url}));
+  reset();
+  assert.equal(await processJob(),"shown");
+  assert.equal(await processJob(),"shown");
+  assert.equal(alerts,1);assert.equal(reads,0);
+  assert.equal(read().phase,"held");
+  assert.equal(await processJob("resume"),"blocked");assert.equal(read().phase,"held");
+  assert.equal(await processJob("resume",{...io,confirm:async()=>true}),"waiting");
+  assert.equal(read().attempted,held.attempted);
+  assert.equal(read().ticket,held.ticket);
+  assert.equal(read().resumeTime,400);
+  reset({reason:"wrong-topic"});
+  assert.equal(await processJob(),"idle");assert.equal(alerts,1);
+  reset();
+  assert.equal(await processJob("display",{...io,withTab:async cb=>cb({url:()=>url+"2"})}),"unavailable");
+  assert.equal(alerts,1);
+  assert.equal(await processJob(),"deferred");
+  assert.equal(await processJob("show"),"shown");
+  assert.equal(alerts,2);
+  fs.writeFileSync(path.join(dir,"pause"),"");
+  assert.equal(await processJob("resume"),"paused");assert.equal(read().phase,"held");
+  assert.match(messageFor({kind:"teacher",at:300,reason:"platform-hold",display:read().display}),/已.*前台/);
+  assert.match(messageFor({kind:"catalog",at:300,code:"02",reason:"doudian_verification_required",display:{retained:true,shown:false}}),/未能确认/);
+}finally{fs.rmSync(root,{recursive:true,force:true})}
+console.log("DeepSeek original-page focus, manual verification, deduplication and no resubmission passed");

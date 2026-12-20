@@ -82,7 +82,8 @@ async function scheduledPass(service){
   if(active())return;
   // Isolate Chrome failures and missing browser dependencies from local learning.
   try {
-    const {webTick,webJobs}=await import("./scene-web.mjs");
+    const {webTick,webJobs,settleReply}=await import("./scene-web.mjs");
+    let nextReview=false;
     const {teacherNotice}=await import("./shop-study-alert.mjs");
     const teacher=await runStage(service,"teacher",async()=>background(async signal=>{
       if(!fs.existsSync(path.join(library,"web-teacher/pause"))){
@@ -92,12 +93,27 @@ async function scheduledPass(service){
         catch{console.warn("Local scene comparison deferred.")}
       }
       signal.throwIfAborted();
-      const status=await webTick(library,undefined,signal);
-      if(status==="held")await teacherNotice(service,webJobs(library));
+      let status=await webTick(library,undefined,signal);
+      if(status==="settling")status=await settleReply(library,undefined,signal);
+      if(status==="received"&&!signal.aborted){
+        // Register a pending correction before a long catalog pass can displace it.
+        // It may only be sent by a subsequent scheduled worker.
+        try{nextReview=!!(await import("./commerce-scene-review.mjs")).prepareSceneReview(webJobs(library))}
+        catch{console.warn("Scene correction deferred.")}
+      }
+      if(status==="held"){
+        // A failed foreground operation must never suppress the independent alert.
+        try{
+          const {installTeacherReview,handleTeacher}=await import("./teacher-review.mjs");
+          try{installTeacherReview(service)}catch{console.warn("Local teacher shortcut unavailable.")}
+          await handleTeacher(library,"display",signal);
+        }catch{console.warn("Teacher window could not be confirmed.")}
+        await teacherNotice(service,webJobs(library));
+      }
       return status;
     },120000));
     // Keep the response window short. Only a small, serial cover batch fits between two web reads.
-    if(["restored","waiting","settling"].includes(teacher)){
+    if(nextReview||["restored","waiting","settling"].includes(teacher)){
       await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick({short:true}));
       (await import("./commerce-report.mjs")).writeReport();
       return;

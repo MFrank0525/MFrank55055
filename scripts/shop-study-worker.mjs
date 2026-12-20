@@ -91,7 +91,7 @@ async function relay(){
     return "retry";
   }
 }
-export async function studyTick({short=false}={}){
+export async function studyTick({short=false,readShop=captureStore}={}){
   if(active())return "busy";
   if(fs.existsSync(path.join(root,"hold"))){
     await relay();
@@ -113,7 +113,7 @@ export async function studyTick({short=false}={}){
     }
     save(name,state);
     try{
-      const {next,result,pending}=await runStep(state,signal,{read:captureStore,learn:(s,a)=>observe(s,a,short?3:16),publish:rebuild});
+      const {next,result,pending}=await runStep(state,signal,{read:readShop,learn:(s,a)=>observe(s,a,short?3:16),publish:rebuild});
       signal.throwIfAborted();
       save(name,next);
       if(state.phase!=="learn")refreshReport(next);

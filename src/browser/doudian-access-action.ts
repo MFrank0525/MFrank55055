@@ -12,6 +12,13 @@ interface AccessSignal {
 const holds = new WeakMap<BrowserContext, AccessSignal>();
 export const doudianEvidence=(context:BrowserContext)=>holds.get(context);
 const watched = new WeakSet<BrowserContext>();
+type Presenter = (page: Page) => Promise<unknown>;
+// Only the owned production browser opts in. Do not attach Playwright objects
+// to access evidence, which is also used by offline checks and learning.
+const presenters = new WeakMap<BrowserContext, Presenter>();
+const blockedPages = new WeakMap<BrowserContext, Page>();
+const displayed = new WeakMap<BrowserContext, Promise<void>>();
+const loginDisplayed = new WeakMap<BrowserContext, Promise<void>>();
 
 const onCompass = (url: string) => url.startsWith("https://compass.jinritemai.com/");
 
@@ -19,12 +26,32 @@ function isShopUrl(url: string): boolean {
   return /^https:\/\/(?:[\w-]+\.)*jinritemai\.com(?:[/:]|$)/i.test(url);
 }
 
-function checkHold(context: BrowserContext): void {
-  const code = holds.get(context)?.code;
-  if (code) throw new Error(doudianHoldMessage(code));
+async function showOnce(page: Page, pending: WeakMap<BrowserContext, Promise<void>>): Promise<void> {
+  const context = page.context();
+  const present = presenters.get(context);
+  if (!present || page.isClosed() || !isShopUrl(page.url())) return;
+  if (!pending.has(context)) {
+    pending.set(context, Promise.resolve().then(() => present(page)).then(() => {}, () => {}));
+  }
+  await pending.get(context);
 }
 
-export function watchDoudianAccess(context: BrowserContext): void {
+export async function presentDoudianLogin(page: Page): Promise<void> {
+  await checkHold(page.context());
+  await showOnce(page, loginDisplayed);
+  await checkHold(page.context());
+}
+
+async function checkHold(context: BrowserContext): Promise<void> {
+  const code = holds.get(context)?.code;
+  if (!code) return;
+  const target = blockedPages.get(context);
+  if (target) await showOnce(target, displayed);
+  throw new Error(doudianHoldMessage(code));
+}
+
+export function watchDoudianAccess(context: BrowserContext, present?: Presenter): void {
+  if (present) presenters.set(context, present);
   if (watched.has(context)) return;
   watched.add(context);
   context.on("response", response => {
@@ -33,6 +60,12 @@ export function watchDoudianAccess(context: BrowserContext): void {
       // A later Compass response cannot turn a verification or a seller hold into a retry.
       const compass=onCompass(response.url());
       if(compass&&holds.has(context))return;
+      if (!holds.has(context) || holds.get(context)?.compass) {
+        blockedPages.delete(context);
+        // Requests owned by service workers may have no frame. Never guess a
+        // different tab just because the error was observed on that tab.
+        try { blockedPages.set(context, response.frame().page()); } catch {}
+      }
       holds.set(context, {code:"doudian_rate_limited",source:"http-429",compass});
     }
   });
@@ -74,14 +107,17 @@ export async function observeDoudianAccess(page: Page): Promise<AccessSignal> {
 
 export async function assertDoudianAccess(page: Page): Promise<void> {
   const context=page.context();
-  checkHold(context);
+  await checkHold(context);
   const signal=await observeDoudianAccess(page);
-  if(signal.code&&!holds.has(context))holds.set(context,{...signal,compass:onCompass(page.url())});
-  checkHold(context);
+  if(signal.code&&!holds.has(context)){
+    holds.set(context,{...signal,compass:onCompass(page.url())});
+    blockedPages.set(context,page);
+  }
+  await checkHold(context);
 }
 
 export async function assertDoudianWorkspace(context: BrowserContext): Promise<void> {
-  checkHold(context);
+  await checkHold(context);
   for (const page of context.pages()) {
     if (!page.isClosed() && isShopUrl(page.url())) await assertDoudianAccess(page);
   }

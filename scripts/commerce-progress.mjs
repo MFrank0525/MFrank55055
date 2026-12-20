@@ -14,7 +14,7 @@ const signature=row=>digest(JSON.stringify([row.image,row.product,row.y,row.qual
 // or the test pool changed. Cap correction-only work between new evidence.
 export function workEvidence(candidate,batches){
   const prior=batches.at(-1);
-  if(!prior||prior.readout!==candidate.readout||prior.method!==candidate.method)return {reason:"new-method"};
+  if(!prior||prior.readout!==candidate.readout||prior.method!==candidate.method||candidate.objective!==prior.objective)return {reason:"new-method"};
   const seen=new Map(),covered=new Set();
   for(const batch of batches){
     if(batch.readout!==candidate.readout)continue;
@@ -73,15 +73,54 @@ export function measured(run){
   return {data,report,fixed};
 }
 
+// A reused image is never evidence for a new product, even if a seller has renamed it.
+// This is a descriptive test. It cannot grant the time-separated production certificate.
+export function unseenScore(history,current){
+  const seen=new Set(),knownGroups=new Set();
+  const ids=row=>["image/"+row.image,"listing/"+row.id,"name/"+shortTitle(row.product.replace(/\s/gu,""))];
+  const remember=row=>ids(row).forEach(v=>seen.add(v));
+  for(const {data} of history)for(const row of [...data.train,...data.holdout]){
+    remember(row);knownGroups.add(row.group);
+  }
+  for(const row of current.data.train??[]){remember(row);knownGroups.add(row.group)}
+  const rows=[],before=[],after=[],groups=new Set();
+  current.data.holdout.forEach((row,i)=>{
+    const used=ids(row).some(v=>seen.has(v));
+    remember(row);
+    if(used)return;
+    groups.add(row.group);rows.push(row);
+    before.push(current.report.head.predictions[i]);after.push(current.report.predictions[i]);
+  });
+  return rows.length?{...pairedScore(rows,before,after),groups:groups.size,
+    newGroups:[...groups].filter(g=>!knownGroups.has(g)).length}:null;
+}
 export function matchedRetest(previous,current){
-  const old=new Map(previous.data.holdout.map((row,i)=>[signature(row),previous.report.predictions[i]]));
+  const result=pairedReview(previous,current);
+  if(!result)return null;
+  const {classes,...scores}=result;
+  return scores;
+}
+export function pairedReview(previous,current){
+  const id=row=>JSON.stringify([signature(row),row.code,row.id,row.group]);
+  const old=new Map(previous.data.holdout.map((row,i)=>[id(row),previous.report.predictions[i]]));
   const rows=[],before=[],after=[];
   current.data.holdout.forEach((row,i)=>{
-    const answer=old.get(signature(row));
+    const answer=old.get(id(row));
     if(!answer)return;
     rows.push(row);before.push(answer);after.push(current.report.predictions[i]);
   });
-  return rows.length?pairedScore(rows,before,after):null;
+  if(!rows.length)return null;
+  const classes=Object.fromEntries(keys.map((k,i)=>[k,classReview(rows,before,after,i)]));
+  return {...pairedScore(rows,before,after),classes};
+}
+// Old test questions can veto regressions but never create positive evidence for a release.
+export function declines(comparison){
+  if(!comparison)return [];
+  return comparison.per.filter(({key,before,after})=>{
+    const v=comparison.classes[key];
+    return after<before||v.final+1e-9<v.initial||
+      v.groups.some(g=>g.count>=3&&g.before>0&&!g.after);
+  }).map(r=>r.key);
 }
 export function progressLines(history){
   const run=history[0];
@@ -100,6 +139,14 @@ export function progressLines(history){
     "训练 "+data.train.length+" 张，带近期成交信号 "+data.train.filter(x=>x.weight>1).length+" 张，测试 "+data.holdout.length+
     " 张，带近期成交信号 "+data.holdout.filter(x=>x.weight>1).length+" 张。",""];
   if(fixed){
+    if(data.objective&&report.objective===data.objective){
+      const byImage=new Map(data.train.map(r=>[r.image,r]));
+      const a=report.diagnostics;
+      const training=pairedScore(a.trainAnswers.map(r=>byImage.get(r.image)),a.trainControl,a.trainAnswers.map(r=>r.prediction));
+      lines.push("训练时保留 "+report.anchorCount+" 张图的原始类别分数，限制各类分数的整体偏移。"+
+        "用 "+training.n+" 道训练题复查，答对 "+training.before+" → "+training.after+"，共 "+training.total+
+        " 项。训练题只做诊断。","");
+    }
     lines.push("固定同一分类器，仅比较本轮 LoRA 更新前后。共 "+fixed.total+" 项，答对 "+fixed.before+" → "+fixed.after+
       "，改对 "+fixed.gain+" 项、改错 "+fixed.loss+" 项。每图七项相关，不能视为同等数量的独立商品。","",
       "| 能力 | 更新前答对 | 更新后答对 | 改对 | 改错 | 老师胜 / 负 / 相同 |",
@@ -109,15 +156,31 @@ export function progressLines(history){
       lines.push("| "+[names[i],p.before,p.after,p.gain,p.loss,v?[v.wins,v.losses,v.equal].join(" / "):"待核"].join(" | ")+" |");
     });
     lines.push("","本地初筛通过的字段为 "+(run.checks.allowed.map(k=>names[keys.indexOf(k)]).join("、")||"无")+"。"+
-      "退步项为 "+(fixed.per.filter(r=>r.loss>r.gain).map(r=>names[keys.indexOf(r.key)]).join("、")||"无")+
+      "本轮相对固定分类器的退步项为 "+(fixed.per.filter(r=>r.loss>r.gain).map(r=>names[keys.indexOf(r.key)]).join("、")||"无")+
       "。相同备选不计胜出。以上只衡量结构预测，不能代替场景生成和点击、成交验收。","");
   }
   if(history[1]){
     try{
-      const shared=matchedRetest(measured(history[1]),currentRun);
+      const shared=pairedReview(measured(history[1]),currentRun);
       if(shared)lines.push("与上轮实际输出对比，图片、商品、标注和复核凭证完全相同的有 "+shared.n+
         " 张。共 "+shared.total+" 项，答对 "+shared.before+" → "+shared.after+"，改对 "+shared.gain+" 项、改错 "+shared.loss+
-        " 项。这批题已用过，不能证明对新商品的效果，也不能单独归因于输入长度变化。","");
+        " 项。这批题已用过，训练材料也有变化，不能单独归因于训练方法。","");
+      if(shared){
+        const weaker=declines(shared);
+        lines.push("同题总分"+(shared.after<shared.before?"下降":shared.after>shared.before?"上升":"持平")+
+          "。与上一版对比，答对数或各类别平均命中率退步的字段为 "+
+          (weaker.map(k=>names[keys.indexOf(k)]).join("、")||"无")+"。同题可拦截退步，不能代替新商品验收。","");
+        const scene=shared.classes.setting;
+        lines.push("同题场景逐类对比（上轮 → 本轮），"+scene.groups.map(g=>fields.setting[g.id]+" "+g.before+
+          " → "+g.after+" / "+g.count).join("，")+"。各类平均命中率 "+(100*scene.initial).toFixed(1)+
+          "% → "+(100*scene.final).toFixed(1)+"%。","");
+      }
+      if(fixed){
+        const fresh=unseenScore(history.slice(1).map(measured),currentRun);
+        lines.push(fresh?"本轮首次进入训练或测试档案的留出商品有 "+fresh.n+" 款，覆盖 "+fresh.groups+
+          " 个商品组，其中 "+fresh.newGroups+" 组为首次出现。固定分类器答对 "+fresh.before+" → "+fresh.after+
+          "，共 "+fresh.total+" 项。首次入档与冻结后新商品跨店复验分开统计。":"本轮没有首次入档的独立留出商品。","");
+      }
     }catch{lines.push("上轮题目核验未通过，暂不作跨轮比较。","")}
   }
   if(fixed&&data.readout===fullReadout){

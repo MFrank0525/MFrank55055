@@ -1,4 +1,4 @@
-import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
+import { assertDoudianAccess, presentDoudianLogin } from "../../browser/doudian-access-action.js";
 import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import type { Page } from "playwright";
 import { launchPersistentBrowser } from "../../browser/launch.js";
@@ -135,6 +135,7 @@ export async function waitForPublishCreatePageReady(
       return;
     }
     if (readiness.action === "fail_login") {
+      await presentDoudianLogin(page);
       throw new Error(readiness.issue);
     }
     if (readiness.action === "reopen_from_platform_spu") {

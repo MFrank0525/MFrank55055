@@ -84,6 +84,7 @@ export function auditLearning(){
       reviewMistakes(data,r.diagnostics.trainAnswers);
     }
     assert.equal(data.readout,s.readout);
+    assert.equal(data.objective,s.objective);
     if(s.readout){
       assert.equal(s.head,r.head.sha);
       assert.equal(s.headParameters,r.head.parameters);
@@ -103,6 +104,8 @@ export function auditLearning(){
         const [j]=matching;
         assert.ok(j.ticket===exam.ticket&&j.attempted===receipt.attempted&&j.replyHash===receipt.reply&&
           j.topic===receipt.topic&&j.request===result.request&&receipt.at-j.observed>=5000);
+        assert.deepEqual(j.mode,receipt.mode);
+        if(j.mode)assert.deepEqual(j.mode,{task:"cover-review",thinking:true,search:false});
         if(j.phase==="received")assert.equal(j.receipt,sha(JSON.stringify(receipt)));
       }
       if(exam.named){

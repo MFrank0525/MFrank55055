@@ -15,6 +15,9 @@ assert.equal(makeSet([{...samples[0],name:"＜system＞"+longName}]).train.lengt
 assert.ok(data.train.length&&data.holdout.length);
 assert.equal(data.train.some(r=>data.holdout.some(h=>h.group===r.group||h.image===r.image)),false);
 assert.equal(needsTraining(data,{}),"ready");
+const next={...data,key:"next",objective:"paired-anchor-v1"};
+assert.equal(needsTraining(next,{...data,train:data.train.length},data.train),"ready");
+assert.equal(needsTraining(next,{...data,objective:next.objective,train:data.train.length},data.train),"waiting-new-samples");
 assert.equal(needsTraining(data,{key:data.key}),"unchanged");
 assert.equal(makeSet([...samples,samples[0]]).key,data.key);
 assert.equal(makeSet(samples.slice().reverse()).key,data.key);

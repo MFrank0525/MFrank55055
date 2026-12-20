@@ -10,7 +10,7 @@ import {makeExam,judge} from "./commerce-teacher-rules.mjs";
 import {classReview,trainingFocus} from "./commerce-classes.mjs";
 import {fullReadout} from "./commerce-training-rules.mjs";
 import {screened} from "./commerce-forward-rules.mjs";
-import {webTick} from "./scene-web.mjs";
+import {webTick,settleReply} from "./scene-web.mjs";
 import {pairedScore,workEvidence,matchedRetest} from "./commerce-progress.mjs";
 
 const key=digest("checkpoint"),adapter=digest("adapter");
@@ -44,6 +44,9 @@ assert.deepEqual(trainingFocus(sample,panel.slice(0,11),{label:["a","b"]}),[[1,1
 assert.throws(()=>trainingFocus(sample.slice(1),panel,{label:["a","b"]}));
 assert.throws(()=>trainingFocus(sample,[...panel,panel[0]],{label:["a","b"]}));
 const data={key,train:rows,readout:fullReadout,method:"product-contrast-v3"};
+const anchored={...data,objective:"paired-anchor-v1"};
+assert.equal(workEvidence(anchored,[data]).reason,"new-method");
+assert.equal(workEvidence({...anchored,holdout:rows},[data,anchored]).reason,"insufficient-change");
 assert.equal(workEvidence(data,[]).reason,"new-method");
 assert.equal(workEvidence({...data,holdout:[...rows]},[data]).reason,"insufficient-change");
 assert.equal(workEvidence({...data,train:rows.map(x=>({...x,weight:1.8}))},[data]).reason,"new-evidence");
@@ -96,8 +99,19 @@ try{
   assert.equal(await run(),"waiting");
   reply={count:3,last:text(r=>r.side+"T"),answer:true,previous:pair.prompt};
   assert.equal(await run(),"settling");
-  t+=5001;
-  assert.equal(await run(),"received");
+  const cancelled=new AbortController();
+  assert.equal(await settleReply(dir,io,cancelled.signal,async()=>cancelled.abort()),"yielded");
+  assert.equal(await settleReply(dir,io,undefined,async n=>{
+    assert.ok(n>=8000&&n<=10000);
+    t+=n;
+    reply={...reply,last:text(r=>r.side+r.side)};
+  }),"settling");
+  assert.equal(await settleReply(dir,io,undefined,async n=>{t+=n}),"received");
+  const more=queueExam(dir,{...pair,key:digest("unrelated"),ticket:"b".repeat(24)},++t,"scene-pair");
+  assert.equal(await settleReply(dir,io,undefined,async()=>assert.fail()),"idle");
+  assert.equal(await webTick(dir,io,undefined,{key:more}),"idle");
+  fs.unlinkSync(path.join(webDirectory(dir),"questions",more+".json"));
   assert.equal(await run(),"idle");assert.equal(count,1);
 }finally{fs.rmSync(dir,{recursive:true,force:true})}
+await import("./test-commerce-scene-correction.mjs");
 console.log("Commerce paired gains, evidence gate and anonymized scene comparisons passed");

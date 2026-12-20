@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {webDirectory} from "../dist/src/autolist/scene-web-queue.js";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {load,save,root,read,busy} from "./shop-study-collect.mjs";
+import {pairedReview,measured,declines} from "./commerce-progress.mjs";
 import {isBound,trusted} from "./commerce-self-check.mjs";
 import {makeExam,judge,envelope,verifyJudgment,teacherPolicy,exerciseFrom,lessonId} from "./commerce-teacher-rules.mjs";
 
@@ -89,6 +90,29 @@ export function course(key){
   if(run.adapter!==result.adapter||result.key!==key||result.dataset!==digest(fs.readFileSync(path.join(folder,"dataset.json"),"utf8"))||
      hash(result.diagnostics??{})!==hash(run.diagnostics??{}))throw Error("local-job");
   return {run,data,exam:makeExam(run,data)};
+}
+// Same-item comparisons are only a veto at enrollment and re-authorization.
+// Always reconstruct the teacher exam from the original unfiltered checkpoint.
+export function retainedCourse(key){
+  const original=course(key);
+  const {run,data}=original;
+  if(!data.objective)return original;
+  const dir=path.join(library,"../commerce/runs",key);
+  const raw=fs.readFileSync(path.join(dir,"settings.json"),"utf8");
+  const report=read(path.join(dir,"report.json"));
+  if(report.settings!==digest(raw))throw Error("Changed comparison settings");
+  const previous=JSON.parse(raw).classSource;
+  if(!previous){
+    if(run.evidence?.reason==="new-method")return original;
+    throw Error("Missing comparison source");
+  }
+  if(!valid(previous)||previous===key)throw Error("Invalid comparison source");
+  const prior=load("training/history/"+previous+".json");
+  if(prior?.key!==previous||!(prior.finished<=run.at)||prior.readout!==run.readout)
+    throw Error("Unverified comparison source");
+  const lost=declines(pairedReview(measured(prior),measured(run)));
+  const allowed=run.checks.allowed.filter(k=>!lost.includes(k));
+  return {...original,run:{...run,checks:{...run.checks,allowed}}};
 }
 export function specialty(job,dir){
   if(dir!==library)throw Error("local-job");

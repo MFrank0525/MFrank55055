@@ -18,7 +18,7 @@ try{
   process.env.HOME=tmp;
   process.chdir(tmp);
   globalThis.fetch=async()=>{throw Error("network disabled")};
-  const {root,vault,save,load,snapshotPath,read}=await import("./shop-study-collect.mjs");
+  const {root,vault,save,load,snapshotPath,read,captureStore}=await import("./shop-study-collect.mjs");
   assert.equal(root,path.join(tmp,"MFrank55055-commerce"));
   assert.equal(vault,path.join(tmp,"MFrank55055-commerce-vault"));
   const {studyTick}=await import("./shop-study-worker.mjs");
@@ -58,7 +58,21 @@ try{
     });
     return context;
   };
-  const result=await studyTick();
+  let presented=0;
+  const readShop=(state,signal)=>captureStore(state,signal,{
+    launch:async()=>{
+      const context=await chromium.launchPersistentContext(profile,{headless:true,viewport:{width:1650,height:950}});
+      return {context,close:async()=>{await context.close();return true}};
+    },
+    show:async page=>{
+      assert.equal(new URL(page.url()).pathname,"/shop/commodity/product-list");
+      presented++;
+      return {shown:true};
+    }
+  });
+  const result=await studyTick({readShop});
+  assert.equal(presented,Number(blocked),JSON.stringify({result,lines,started,closed,
+    ...(fs.existsSync(path.join(root,"ordered-retry.json"))?{reason:read(path.join(root,"ordered-retry.json")).reason}:{})}));
   assert.deepEqual(lines,[1,2],result);
   assert.equal(closed.length,2);
   const gap=started[1]-closed[0];

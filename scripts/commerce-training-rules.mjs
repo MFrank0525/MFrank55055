@@ -3,6 +3,7 @@ import {digest} from "../dist/src/autolist/scene-learning.js";
 import {choices,priority,validateStudy,listingId} from "../dist/src/autolist/shop-study-rules.js";
 export const fullReadout="product-readout-v3";
 export const readoutVersion=fullReadout;
+export const objectiveVersion="paired-anchor-v1";
 export const hasRecall=version=>version==="product-readout-v2"||version===fullReadout;
 export function fullTitle(value){
   // Match commerce_readout.title by Unicode code point, retaining the specification at the end.
@@ -76,6 +77,7 @@ export function sampleId(r){
 export function needsTraining(data,previous,priorRows){
   if(data.train.length<32||data.holdout.length<8||data.trainGroups<4||data.holdoutGroups<2)return "collecting";
   if(previous.key===data.key)return "unchanged";
+  if(data.objective&&data.objective!==previous.objective)return "ready";
   if(data.review&&data.review!==previous.review||data.method&&data.method!==previous.method||data.readout&&data.readout!==previous.readout)return "ready";
   if(previous.train){
     const old=priorRows&&new Set(priorRows.map(sampleId));
@@ -131,6 +133,16 @@ export function swappedProducts(rows,answers){
 export function evaluate(data,r){
   verifyUpdate(r);
   const paired=data.method==="product-contrast-v3";
+  if(data.objective!==r.objective)throw Error("Mismatched training objective");
+  if(data.objective){
+    const panel=r.diagnostics;
+    if(data.objective!==objectiveVersion||!paired||data.readout!==fullReadout||r.anchorCount!==data.train.length||
+       !Number.isFinite(r.panelShift)||r.panelShift<=0||!Array.isArray(panel?.trainControl)||
+       !Array.isArray(panel.trainAnswers)||panel.trainAnswers.length!==Math.min(64,data.train.length)||
+       panel.trainControl.length!==panel.trainAnswers.length||panel.trainControl.some(row=>
+         !Array.isArray(row)||row.length!==Object.keys(fields).length||
+         row.some((value,i)=>!Number.isInteger(value)||!Object.values(fields)[i][value])))throw Error("Invalid training anchor evidence");
+  }
   const steps=paired?Math.ceil(data.train.length/2):data.train.length;
   if(!Number.isFinite(r.before)||!Number.isFinite(r.after)||data.key!==r.key||r.steps!==steps)throw Error("mismatched run");
   if(paired&&(r.method!==data.method||r.examples!==data.train.length||r.loss?.length!==steps||!r.loss.every(Number.isFinite)||

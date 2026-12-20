@@ -1,4 +1,5 @@
 import { assertDoudianWorkspace, watchDoudianAccess } from "./doudian-access-action.js";
+import { presentPage } from "./present-platform-page.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -285,6 +286,11 @@ export async function getWorkspacePage(context: BrowserContext, key: WorkspacePa
   return page;
 }
 
+async function presentAccessPrompt(page: Page): Promise<void> {
+  const result = await presentPage(page);
+  if (!result.shown) logWarn("Doudian prompt could not be confirmed in the foreground. Check the original browser window.");
+}
+
 export async function launchPersistentBrowser(): Promise<BrowserContext> {
   installPlaywrightDialogRaceGuard();
   if (!browserProfileLeaseHeld) {
@@ -295,7 +301,7 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
     const browser = await connectBrowserWithRecovery(getUserDataDir());
     const existingContext = browser.contexts()[0];
     if (existingContext) {
-      watchDoudianAccess(existingContext);
+      watchDoudianAccess(existingContext, presentAccessPrompt);
       await assertDoudianWorkspace(existingContext);
       await installGptPlusQuotaGuard(existingContext);
       await ensureWorkspacePages(existingContext);
@@ -303,7 +309,7 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
       return existingContext;
     }
     const context = await browser.newContext();
-    watchDoudianAccess(context);
+    watchDoudianAccess(context, presentAccessPrompt);
     await installGptPlusQuotaGuard(context);
     await ensureWorkspacePages(context);
     await assertDoudianWorkspace(context);

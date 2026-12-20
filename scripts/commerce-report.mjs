@@ -6,6 +6,7 @@ import {root,load} from "./shop-study-collect.mjs";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {fields,evaluate,swappedProducts} from "./commerce-training-rules.mjs";
 import {sceneReviewLines} from "./commerce-scene-review.mjs";
+import {forwardLines} from "./commerce-forward-sampling.mjs";
 import {progressLines} from "./commerce-progress.mjs";
 import {marketEvidence,marketLines} from "./commerce-market.mjs";
 import {compassRetry} from "./shop-study-throttle.mjs";
@@ -35,7 +36,12 @@ function oversight(state,pending,enabled,verified){
     const latest=jobs.at(-1);
     const received=jobs.filter(j=>j.phase==="received"&&load(receiptPath(j.caseId))).length;
     const held=queue.find(j=>j.phase==="held");
-    if(held)lines.push("队列已暂停，等待核实"+({["platform-hold"]:"平台提示",["login-or-editor"]:"登录状态",["invalid-reply"]:"答卷身份",timeout:"超时的提交"}[held.reason]??"会话和提交状态")+"。暂停期间不重发。");
+    const verifiedMode=queue.findLast(j=>j.attempted&&j.mode);
+    if(verifiedMode){
+      const m=verifiedMode.mode;
+      lines.push("最近一次提交前核实的老师设置为"+(m.thinking?"深度思考":"常规回答")+"，搜索"+(m.search?"开启":"关闭")+"，时间为 "+stamp(verifiedMode.attempted)+"。只记录页面设置，不据此判为进步。");
+    }
+    if(held)lines.push("队列已暂停，等待核实"+({["mode-unavailable"]:"老师模式",["platform-hold"]:"平台提示",["login-or-editor"]:"登录状态",["invalid-reply"]:"答卷身份",timeout:"超时的提交"}[held.reason]??"会话和提交状态")+"。暂停期间不重发。");
     const rejected=jobs.filter(j=>j.phase==="rejected").length;
     if(rejected)lines.push("已隔离 "+rejected+" 份无效答卷。未计入老师评审或纠偏。");
     const stage={ready:"已排队",waiting:"已提交，核对原回答中",received:"已收到并核对",held:"网页暂停，禁止重复提交",rejected:"答题格式错误，已隔离且不会重发"};
@@ -51,6 +57,7 @@ function oversight(state,pending,enabled,verified){
     lines.push((decision.key===state?.key?"当前版本":"较早版本 "+decision.key.slice(0,8))+" 的复验状态为"+why[decision.reason]+"。"+(decision.size?
       "已取得后续新图 "+decision.size.rows+" 张，"+decision.size.groups+" 组商品、"+decision.size.shops+" 家店。":""));
   }
+  lines.push(...section("复验缺口",()=>forwardLines(decision,load("training/forward/queue.json"))).filter(Boolean));
   if(watch?.reason==="regression"||watch?.reason==="expired")
     lines.push(stamp(watch.at)+(watch.reason==="regression"?" 监测到退步，已退出该版本。":" 上次验收已过期，该版本已退出。"));
   let live=false;

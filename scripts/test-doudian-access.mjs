@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import "./test-doudian-presentation.mjs";
 import { chromium } from "playwright";
 import { cardView } from "./shop-study-compass.mjs";
 import { watchCompassAccess } from "./shop-study-signals.mjs";

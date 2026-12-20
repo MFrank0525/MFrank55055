@@ -4,8 +4,7 @@ import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
-import { resolveBrowserExecutable } from "../dist/src/browser/launch.js";
+import {openStudyWindow,pickPrompt,policy,presentShop} from "./shop-study-window.mjs";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import { watchDoudianAccess, assertDoudianAccess, assertDoudianWorkspace, doudianEvidence } from "../dist/src/browser/doudian-access-action.js";
 import { detectCurrentShopName, ensureShopContext } from "../dist/src/business/publish-from-spu/shop-switch-action.js";
@@ -14,19 +13,19 @@ import { parseRow, samples, day } from "../dist/src/autolist/shop-study-rules.js
 
 const url="https://fxg.jinritemai.com/ffa/g/list";
 const isList=r=>new URL(r.url()).origin+new URL(r.url()).pathname==="https://fxg.jinritemai.com/product/tproduct/list";
-async function isolated(signal,trace){
+async function isolated(signal,trace,launch=openStudyWindow){
   const profile=path.resolve("data/shop-study-profile");
   if(!fs.existsSync(path.join(profile,"Default")))throw Error("login required");
   signal.throwIfAborted();
-  const context=await chromium.launchPersistentContext(profile,{executablePath:resolveBrowserExecutable(),
-    headless:true,viewport:{width:1650,height:950},timeout:18000});
+  const {context,pid,close:finish}=await launch(signal);
   let closing;
   async function close(){
     let timer;
-    closing??=context.close().then(()=>true,()=>false);
+    closing??=finish(false).catch(()=>false);
     try{return await Promise.race([closing,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),10000)})])}
     finally{clearTimeout(timer)}
   }
+  const retain=()=>finish(true);
   signal.addEventListener("abort",close,{once:true});
   try{
     signal.throwIfAborted();
@@ -42,7 +41,7 @@ async function isolated(signal,trace){
       await assertDoudianAccess(tab);
       if(tab.url().includes("/login"))throw Error("login required");
     });
-    return {page,close,guard};
+    return {page,pid,close,guard,retain};
   }catch(e){await close();throw e}
 }
 
@@ -56,9 +55,10 @@ async function check(page,shop){
   throw Error("shop mismatch");
 }
 
-export async function inShop(shop,signal,action){
+export async function inShop(shop,signal,action,{retry=false,launch=openStudyWindow,show=undefined}={}){
   const started=Date.now(),trace=[];
-  const {page,close,guard}=await isolated(signal,trace);
+  const {page,pid,close,guard,retain}=await isolated(signal,trace,launch);
+  let transfer=false;
   const receipt={started,shop:shop.shopCode,trace};
   const name=shop.shopCode+"-"+started+".json";
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),"study-"));
@@ -83,6 +83,7 @@ export async function inShop(shop,signal,action){
     const result=await action(page);
     await assertDoudianWorkspace(page.context());
     await guard();
+    if(retry&&(result?.unavailable||result?.code!==shop.shopCode))throw Error("unconfirmed compass report");
     receipt.result="complete";
     return result;
   }catch(error){
@@ -96,15 +97,32 @@ export async function inShop(shop,signal,action){
       if(e.source&&evidence?.code!=="doudian_verification_required"&&
          (e.message!=="doudian_rate_limited"||!error.message.includes("login required")))error=e;
     }
-    const reason=doudianHoldIn(error.message)??(error.message==="login required"?error.message:undefined);
-    receipt.result=reason??(signal.aborted?"yielded":"stopped");
-    receipt.source=error.source??evidence?.source;
+    let reason=doudianHoldIn(error.message)??(/login required|登录|扫码/i.test(error.message)?"login required":undefined);
     const compass=evidence&&evidence.code===reason?evidence.compass:error.compass;
-    if(compass&&reason==="doudian_rate_limited"&&!await close())throw Object.assign(error,{compass:false,trace:name});
-    throw Object.assign(error,{compass,source:receipt.source,trace:name});
+    receipt.source=error.source??evidence?.source;
+    const prompt=signal.aborted?{}:await pickPrompt(page.context().pages(),!!compass||retry);
+    if(prompt.code&&(!reason||reason==="doudian_rate_limited"&&prompt.code!==reason)){
+      error=Error(prompt.code);
+      reason=prompt.code;
+      receipt.source="page-prompt";
+    }
+    receipt.result=reason??(signal.aborted?"yielded":"stopped");
+    const observed=prompt.code??(["notice","page-text"].includes(evidence?.source)?evidence.code:undefined);
+    const handling=policy(reason,compass,retry,observed);
+    if(!signal.aborted&&handling==="hold"){
+      // Release the worker lease after handing Chrome to the operator. No
+      // automated navigation in a held profile, even if foregrounding fails.
+      transfer=!!pid;
+      if(transfer)signal.removeEventListener("abort",close);
+      receipt.display=await presentShop(prompt,pid,signal,show);
+    }
+    if(handling==="cooldown"&&!await close())throw Object.assign(error,{compass:false,trace:name});
+    // visitCompass grants a retry only when the browser has really closed.
+    throw Object.assign(error,{compass:handling==="cooldown"&&!!compass,source:receipt.source,trace:name,display:receipt.display});
   }finally{
     signal.removeEventListener("abort",close);
-    await close();
+    if(transfer)await retain();
+    else await close();
     atomicWriteJson(path.join(os.homedir(),"MFrank55055-commerce","timing",name),{...receipt,finished:Date.now()});
     fs.rmSync(scratch,{recursive:true,force:true});
   }

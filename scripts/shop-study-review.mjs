@@ -3,8 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
-import {chromium} from "playwright";
-import {resolveBrowserExecutable} from "../dist/src/browser/launch.js";
+import {openStudyWindow,retainedStudyWindow,pickPrompt,presentShop,waitForClear} from "./shop-study-window.mjs";
 import {observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {watchCompassAccess} from "./shop-study-signals.mjs";
 import {cardView} from "./shop-study-compass.mjs";
@@ -37,19 +36,27 @@ async function confirm(signal){
   if(!shop)throw Error("未知店铺");
   const notified=deliveryStatus()?.status==="sent";
   acknowledgeHold(event);
-  const context=await chromium.launchPersistentContext(path.resolve("data/shop-study-profile"),{
-    executablePath:resolveBrowserExecutable(),headless:false,viewport:null,timeout:25000});
+  const retained=await retainedStudyWindow(event);
+  const {context,pid,close}=retained??await openStudyWindow(signal);
   watchDoudianAccess(context);
   const guard=watchCompassAccess(context);
-  const close=()=>context.close().catch(()=>{});
-  signal.addEventListener("abort",close,{once:true});
+  let completed=false;
+  async function reveal(){
+    const prompt=await pickPrompt(context.pages(),event.kind==="compass");
+    const display=await presentShop(prompt,pid,signal);
+    if(read(hold).at!==event.at)throw Error("暂停记录已变更");
+    event={...event,display};
+    atomicWriteJson(hold,event);
+    return display;
+  }
   const seen=new Set(notified?[event.reason]:[]);
   async function blocked(reason,source,retryAfter=0){
     if(!seen.has(reason)){
       seen.add(reason);
       fs.copyFileSync(hold,hold+"."+event.at);
-      recordFailure(state,Object.assign(Error(reason),{source,retryAfter}));
+      recordFailure(state,Object.assign(Error(reason),{source,retryAfter,display:event.display}));
       event=read(hold);
+      await reveal();
       console.log("已暂停，请在学习窗口按平台要求处理。",source);
       console.log("Feishu",await notifyHold());
     }
@@ -97,16 +104,30 @@ async function confirm(signal){
   }
   try{
     console.log("核对 "+event.code+" 店，请留意学习窗口。若需要，请手动处理验证或选择原店。");
-    const page=context.pages()[0]??await context.newPage();
-    await waitForAnalysis(page);
-    signal.throwIfAborted();
-    await page.goto(entry,{waitUntil:"domcontentloaded",timeout:30000});
+    if(retained){
+      await reveal();
+      await waitForClear(context,signal);
+    }
+    let page=context.pages().find(p=>p.url().startsWith("https://fxg.jinritemai.com/"));
+    if(!page){
+      if(retained)throw Error("未找到原店铺页面，请先在学习窗口内恢复原店。");
+      page=context.pages()[0];
+      await waitForAnalysis(page);
+      signal.throwIfAborted();
+      await page.goto(entry,{waitUntil:"domcontentloaded",timeout:30000});
+      await reveal();
+    }
     await ready(page,false);
     if(event.kind==="compass"){
       signal.throwIfAborted();
-      const [tab]=await Promise.all([page.waitForEvent("popup",{timeout:20000}),
-        page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
-      await tab.waitForLoadState("domcontentloaded");
+      let tab=context.pages().find(p=>p.url().startsWith("https://compass.jinritemai.com/shop"));
+      if(!tab){
+        await waitForAnalysis(page,"recovery-compass");
+        signal.throwIfAborted();
+        [tab]=await Promise.all([page.waitForEvent("popup",{timeout:20000}),
+          page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
+        await tab.waitForLoadState("domcontentloaded");
+      }
       await ready(tab,true);
       if(["doudian_rate_limited","compass_retry_failed"].includes(event.reason)){
         try{
@@ -123,11 +144,13 @@ async function confirm(signal){
     signal.throwIfAborted();
     if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
     if(read(hold).at!==event.at||load("sequence.json")?.code!==event.code)throw Error("暂停记录已变更");
+    if(!await close())throw Error("学习窗口仍打开，保留暂停记录。");
+    completed=true;
     save("recovery/"+event.at+".json",{code:event.code,phase:event.kind,at:Date.now(),verified:true});
     fs.writeFileSync(path.join(root,"signed-in"),event.code);
     fs.renameSync(hold,hold+"."+event.at);
     return "已核对 "+event.code+" 店，学习服务将从原断点继续。";
-  }finally{signal.removeEventListener("abort",close);await close()}
+  }finally{if(!completed)await close(true)}
 }
 
 export async function review(){

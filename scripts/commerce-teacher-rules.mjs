@@ -1,6 +1,7 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {family} from "../dist/src/autolist/shop-study-rules.js";
 import {fields,shortTitle,fullTitle,fullReadout,hasRecall} from "./commerce-training-rules.mjs";
+import {coveragePanel} from "./commerce-ballot-coverage.mjs";
 import {reviewMistakes} from "./commerce-practice.mjs";
 
 const keys=Object.keys(fields);
@@ -42,8 +43,10 @@ export function makeExam(run,data){
       1+Number(["cue","setting"].includes(keys[i]))+Number(run.checks?.allowed?.includes(keys[i]))),0);
     choices.sort((a,b)=>value(b)-value(a));
   }
-  const selected=[];
-  for(const r of choices){
+  const tracked=contrast&&run.diagnostics.panel==="coverage-v4";
+  const targets=tracked?keys.flatMap((k,i)=>run.checks?.allowed?.includes(k)?[i]:[]):[];
+  const selected=tracked?coveragePanel(choices.filter(differences),targets):[];
+  if(!tracked)for(const r of choices){
     if(selected.length===6)break;
     if(contrast&&!differences(r))continue;
     if(!selected.some(x=>x.label===r.label||x.group===r.group))selected.push(r);
@@ -51,11 +54,12 @@ export function makeExam(run,data){
   if(selected.length<3)return;
   const ordered=selected.sort((a,b)=>a.rank.localeCompare(b.rank));
   const rows=ordered.map((r,i)=>({...r,side:i<ordered.length/2?"A":"B"}));
-  const repeat=rows.slice().sort((a,b)=>differences(b)-differences(a))[0];
+  const hits=r=>targets.filter(i=>r.truth[i]!==r.prediction[i]).length;
+  const repeat=rows.slice().sort((a,b)=>hits(b)-hits(a)||differences(b)-differences(a))[0];
   rows.push({...repeat,side:other(repeat.side),mirror:true});
   rows.sort((a,b)=>digest(a.rank+a.side).localeCompare(digest(b.rank+b.side)));
   const named=compact||run.diagnostics.panel==="named-v2";
-  const ticket=hash(named?[seed,rows,contrast?"contrast-v5":numbered?"numbered-v4":run.diagnostics.panel]:[seed,rows]).slice(0,24);
+  const ticket=hash(named?[seed,rows,tracked?"coverage-v6":contrast?"contrast-v5":numbered?"numbered-v4":run.diagnostics.panel]:[seed,rows]).slice(0,24);
   const lines=rows.map((r,i)=>{
     const a=phrase(r.prediction),b=phrase(r.truth);
     if(named){
