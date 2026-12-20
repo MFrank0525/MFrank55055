@@ -24,6 +24,17 @@ export function queueExam(dir,exam,now=Date.now()){
   finally{fs.unlinkSync(tmp)}
   return key;
 }
+// Only classify a broken ballot. Never repair, interpret or run the text.
+// Unknown tickets, platform notices and unrelated prose must still stop the queue.
+export function malformedBallot(text,ticket){
+  if(typeof text!=="string"||text.length>2048||!/^[a-f0-9]{24}$/.test(ticket))return false;
+  const body=text.trim().replace(/^(?:json\s*\n|```(?:json)?\s*\n)/i,"").replace(/\n```$/,"");
+  if(/^\{\s*"ticket"/.test(body)&&body.includes('"votes"')&&body.includes('"'+ticket+'"')&&
+     /^\{\s*"ticket"\s*:\s*"[a-f0-9]{24}"\s*,\s*"votes"\s*:\s*\{[ABTXUabtxu1-7\s",:?\[\]]*\}\s*\}$/.test(body))return true;
+  const match=/^\{\s*"ticket"\s*:\s*"([a-f0-9]{24})"\s*,\s*"votes"\s*:\s*\[([\s\S]*)\]\s*\}$/.exec(body);
+  if(!match||match[1]!==ticket)return false;
+  return /^[ABTXUabtxu\s",.()'?\[\]]*$/.test(match[2].replace(/\.replace\(/g,"("));
+}
 export function question(job,exam,prior,write){
   if(!exam||job.kind!=="commerce"||job.caseId!==exam.key||job.key!==examKey(exam)||
      job.ticket!==exam.ticket||job.request!==digest(exam.prompt))throw Error("local-job");
@@ -38,8 +49,8 @@ export function question(job,exam,prior,write){
       // Any uncertain identity, platform text or unexpected content retains the full hold.
       let response;
       try{response=envelope(text)}catch{}
-      if(response?.ticket===exam.ticket&&Object.keys(response).length===2&&Array.isArray(response.votes)&&
-        response.votes.every(v=>typeof v==="string"&&/^[ABTXU ]{0,32}$/i.test(v)))return null;
+      if(malformedBallot(text,exam.ticket)||(response?.ticket===exam.ticket&&Object.keys(response).length===2&&
+          Array.isArray(response.votes)&&response.votes.every(v=>typeof v==="string"&&/^[ABTXU ]{0,32}$/i.test(v))))return null;
       throw Error("invalid-reply");
     }
     const receipt={...meta,result};

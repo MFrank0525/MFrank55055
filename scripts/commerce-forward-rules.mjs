@@ -1,12 +1,12 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {day} from "../dist/src/autolist/shop-study-rules.js";
 import {modelPolicy,pairedEvidence} from "../dist/src/autolist/shop-study-benefit.js";
-import {fields} from "./commerce-training-rules.mjs";
+import {fields,shortTitle} from "./commerce-training-rules.mjs";
 
 const hash=x=>digest(JSON.stringify(x));
 const keys=Object.keys(fields);
 const valid=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-export const productText=r=>(r.product??r.name).normalize("NFKC").trim().slice(0,16);
+export const productText=r=>shortTitle(r.product??r.name);
 const ids=r=>[digest("image/"+r.image),digest("id/"+r.id),digest("name/"+productText(r).replace(/\s/g,""))];
 export const identities=rows=>[...new Set(rows.flatMap(ids))].sort();
 

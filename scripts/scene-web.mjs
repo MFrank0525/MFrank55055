@@ -60,6 +60,24 @@ const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expect
   "login-or-editor","draft-changed","page-changed","timeout","invalid-reply","manual-interruption","local-job",
   "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
 
+// Diagnostics retain only the ballot shape, never chat text.
+export function ballotShape(text){
+  const source=text.trim().replace(/^(?:json\s*\n|```(?:json)?\s*\n)/i,"").replace(/\n```$/,"");
+  let parsed;
+  try{parsed=JSON.parse(source)}catch{return {type:source.includes(".replace(")?"expression":"invalid-json"}}
+  const v=parsed?.votes,rows=Array.isArray(v)?v:Object.values(v??{});
+  return {type:Array.isArray(v)?"array":"keyed",rows:rows.length,
+    sizes:rows.slice(0,10).map(s=>Array.isArray(s)?s.length:typeof s==="string"?s.replace(/\s/g,"").length:null)};
+}
+
+// An old parser failure with two identical readings can be inspected again.
+export function recoverableBallot(job,now){
+  return job?.kind==="commerce"&&job.phase==="held"&&job.reason==="invalid-reply"&&
+    job.checkedFormat!==2&&[job.topic,job.baseline,job.request,job.replyHash].every(x=>/^[0-9a-f]{64}$/.test(x))&&
+    /^[0-9a-f]{24}$/.test(job.ticket)&&[job.attempted,job.observed,job.heldAt].every(Number.isSafeInteger)&&
+    job.attempted>0&&job.attempted<=job.observed&&job.observed+5000<=job.heldAt&&job.heldAt<=now;
+}
+
 // A pass sends OR reads one message. Between passes Chrome stays open without a connection.
 export async function webTick(root,io=services,signal){
   const dir=webDirectory(root);
@@ -69,8 +87,10 @@ export async function webTick(root,io=services,signal){
   acquireBrowserProfileLease(lease);
   try{
     const jobs=webJobs(root);
-    if(jobs.some(j=>j.phase==="held") || jobs.filter(j=>j.phase==="waiting").length>1)return "held";
-    const job=jobs.find(j=>j.phase==="waiting")??jobs.find(j=>j.phase==="ready");
+    const held=jobs.filter(j=>j.phase==="held"),waiting=jobs.filter(j=>j.phase==="waiting");
+    const recovering=held.length===1&&!waiting.length&&recoverableBallot(held[0],io.now());
+    if((held.length&&!recovering)||waiting.length>1)return "held";
+    const job=held[0]??waiting[0]??jobs.find(j=>j.phase==="ready");
     if(!job)return "idle";
     if(job.retryAt && job.retryAt>io.now())return "backoff";
     const save=changes=>{
@@ -92,7 +112,7 @@ export async function webTick(root,io=services,signal){
         return "received";
       }
       if(job.phase==="ready" && modelBusy(root))return "busy";
-      if(job.attempted && io.now()-(job.resumeTime??job.attempted)>15*60_000)throw Error("timeout");
+      if(!recovering && job.attempted && io.now()-(job.resumeTime??job.attempted)>15*60_000)throw Error("timeout");
       return await io.withTab(async page=>{
         attached=true;
         if(io.withTab===withTab)markAnalysis(page,async(_page,timing)=>{
@@ -108,9 +128,12 @@ export async function webTick(root,io=services,signal){
           return "restored";
         }
         const state=await io.inspect(page,url);
-        if(job.connectionFailures)save({connectionFailures:0,retryAt:0,reason:null});
+        if(!recovering&&job.connectionFailures)save({connectionFailures:0,retryAt:0,reason:null});
         if(paused())return "idle";
         if(job.phase==="ready"){
+          const last=jobs.find(j=>j.kind==="commerce"&&j.phase==="rejected"&&!j.format&&j.topic===digest(url)&&
+            j.replyHash===digest(state.replyText??state.last)&&state.previous.includes(j.ticket));
+          if(last)atomicWriteJson(path.join(dir,"questions",last.key+".json"),{...last,format:ballotShape(state.replyText??state.last)});
           if(job.attempted)throw Error("missing-receipt");
           if(!state.answer||state.generating||!state.last||state.last.includes(ticket)||state.previous.includes(ticket))
             throw Error("not-ready");
@@ -123,6 +146,8 @@ export async function webTick(root,io=services,signal){
         if(!job.attempted || !job.ticket || !job.baseline)throw Error("missing-receipt");
         // Never issue a second send, including after a lost Enter acknowledgement.
         const sameQuestion=text=>text.replace(/\s/g,"")===prompt.replace(/\s/g,"");
+        if(recovering&&(state.generating||!state.answer||!sameQuestion(state.previous)||digest(state.replyText??state.last)!==job.replyHash))
+          throw Error("manual-interruption");
         if(state.generating || sameQuestion(state.last))return "waiting";
         if(!sameQuestion(state.previous) || !state.answer){
           if(digest(state.last)===job.baseline)return "waiting";
@@ -136,9 +161,9 @@ export async function webTick(root,io=services,signal){
         if(io.now()-job.observed<5000)return "settling";
         if(special){
           const receipt=special.receive(state.replyText??state.last,{at:io.now(),topic:job.topic,attempted:job.attempted,
-            observed:job.observed,timing:job.timing,reply:hash});
+            observed:job.observed,timing:job.timing?.filter(t=>t.at<=job.attempted),reply:hash});
           if(receipt===null){
-            save({phase:"rejected",reason:"invalid-structure",finished:io.now()});
+            save({phase:"rejected",reason:"invalid-structure",finished:io.now(),format:ballotShape(state.replyText??state.last)});
             return "rejected";
           }
           save({phase:"received",reason:null,receipt});
@@ -164,7 +189,7 @@ export async function webTick(root,io=services,signal){
         save({connectionFailures,retryAt:io.now()+[60000,120000,180000,900000][connectionFailures-1],reason:error.message});
         return "backoff";
       }
-      save({phase:"held",heldAt:io.now(),reason:known.has(error.message)?error.message:"unconfirmed"});
+      save({phase:"held",...(recovering?{checkedFormat:2}:{}),heldAt:io.now(),reason:known.has(error.message)?error.message:"unconfirmed"});
       return "held";
     }
   }finally{releaseBrowserProfileLease(lease);}

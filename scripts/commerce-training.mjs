@@ -14,7 +14,7 @@ import {reviewDeployment} from "./commerce-deployment.mjs";
 import {liveUse} from "./commerce-clearance.mjs";
 import {trusted} from "./commerce-self-check.mjs";
 import {planPractice} from "./commerce-practice.mjs";
-import {pastQuestions,scorePast} from "./commerce-teacher-rules.mjs";
+import {pastQuestions,scorePast,trainingRecall} from "./commerce-teacher-rules.mjs";
 import {correctionPlan,correctionScore} from "./commerce-teacher.mjs";
 import {planTraining,partitionHistory,cohorts,expirePerformance,refreshEvidence} from "./commerce-curriculum.mjs";
 import {checkTensors} from "./commerce-tensor-audit.mjs";
@@ -32,7 +32,7 @@ const paused=()=>fs.existsSync(path.join(library,"pause-training"))||fs.existsSy
 export function observations(stores=orderedReports(load("sequence.json"))){
   const rows=[];
   for(const shop of stores){
-    if(shop.compass===null)continue;
+    if(shop.compass===null&&!shop.deferred)continue;
     for(const r of shop.rows){
       const pic=load("lessons/"+digest(r.img.split("/").pop())+".json");
       if(!pic||!valid(pic.image))continue;
@@ -102,6 +102,8 @@ export function verifyReplay(data,folder){
     r.schema!==schema||v.base!==base||v.key!==data.key||v.final!==r.final||v.adapter!==r.adapter||
     v.priorCount!==r.priorAnswers?.length||v.predictions!==data.holdout.length||Math.abs(v.after-r.after)>1e-5||r.scoreHash!==v.scoreHash)
     throw Error("unverified cold reload");
+  if(data.readout&&(!valid(r.head?.sha)||sum(path.join(folder,"readout.safetensors"))!==r.head.sha||
+     v.head!==r.head.sha||v.logitDelta!==r.logitDelta))throw Error("Unverified product readout");
   const measured=checkTensors(folder,r);
   if(data.review&&(!measured.recalculated||v.initial!==r.initial||v.changed!==r.changed||
     !Number.isFinite(v.effective)||Math.abs(v.effective-r.effective)>1e-7))throw Error("Missing independent weight proof");
@@ -109,7 +111,7 @@ export function verifyReplay(data,folder){
 }
 export function brief(data){
   return {key:data.key,fold:data.fold,train:data.train.length,holdout:data.holdout.length,
-    review:data.review,method:data.method,practice:data.practice,teacher:data.teacher,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
+    review:data.review,method:data.method,readout:data.readout,practice:data.practice,teacher:data.teacher,excluded:data.excluded,poolTrain:data.population?.train.length,poolTest:data.population?.holdout.length,added:data.added,
     trainGroups:data.trainGroups,holdoutGroups:data.holdoutGroups};
 }
 export function historyBatches(){
@@ -156,6 +158,7 @@ export async function trainOne(signal,{offline=false}={}){
   const focus=previous.nextFocus??Object.keys(fields).map(()=>1);
   const history=pastQuestions(batches);
   const settings={parent,focus,...(history.products.length?{priorProducts:history.products}:{})};
+  if(data.readout==="product-readout-v2")settings.recall=trainingRecall(data,history);
   save("training/pending.json",{...brief(data),status:"training",at});
   const {writeReport}=await import("./commerce-report.mjs");
   writeReport();
@@ -173,7 +176,7 @@ export async function trainOne(signal,{offline=false}={}){
     const deployment=reviewDeployment(accepted,{key:data.key,adapter:r.adapter,checks},origin,data,r);
     const result={...brief(data),at,finished:Date.now(),base,schema,adapter:r.adapter,initial:r.initial,final:r.final,
       total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
-      steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
+      head:r.head?.sha,headParameters:r.head?.parameters,steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
       parent,focus,diagnostics:r.diagnostics,correction:correctionScore(data,r.diagnostics?.trainAnswers),
       priorCorrections:scorePast(history,settings,r.priorAnswers),
       status:checks.qualified?"qualified":"quarantined",active:deployment.key,deployment,

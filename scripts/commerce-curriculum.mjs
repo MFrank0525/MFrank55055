@@ -1,7 +1,7 @@
 import {day} from "../dist/src/autolist/shop-study-rules.js";
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {reviewVersion} from "./shop-study-quality.mjs";
-import {sampleId} from "./commerce-training-rules.mjs";
+import {sampleId,shortTitle,readoutVersion} from "./commerce-training-rules.mjs";
 
 // Legacy covers remain available as structural evidence. Expired orders no longer add weight.
 export function expirePerformance(row,now){
@@ -22,10 +22,14 @@ export function refreshEvidence(prior,observed,stores){
 const splits=["train","holdout"];
 const identifiers=r=>["image:"+r.image,"id:"+r.id,"product:"+r.product,"group:"+r.group];
 export function partitionHistory(history){
-  const used=new Map();
-  const conflicts=(side,row)=>identifiers(row).some(k=>used.has(k)&&used.get(k)!==side);
+  const used=new Map(),shorts=new Map();
+  const conflicts=(side,row)=>identifiers(row).some(k=>used.has(k)&&used.get(k)!==side)||
+    shorts.get(shortTitle(row.product))?.has(side==="train"?"holdout":"train")===true;
   for(const dataset of history)for(const side of splits)for(const row of dataset[side]){
-    if(conflicts(side,row))throw Error("Prior train/test overlap detected");
+    if(identifiers(row).some(k=>used.has(k)&&used.get(k)!==side))throw Error("Prior train/test overlap detected");
+    const title=shortTitle(row.product);
+    if(!shorts.has(title))shorts.set(title,new Set());
+    shorts.get(title).add(side);
     for(const k of identifiers(row))used.set(k,side);
   }
   return {conflicts};
@@ -59,9 +63,11 @@ function select(rows,max,seed,old){
 }
 
 export function planTraining(full,prior,registry=partitionHistory(prior?[prior]:[])){
-  const data={...full,review:reviewVersion,method:"product-contrast-v3",population:{},excluded:0,added:0};
+  const data={...full,review:reviewVersion,method:"product-contrast-v3",readout:readoutVersion,population:{},excluded:0,added:0};
+  const reserved=new Set();
   for(const side of splits){
-    const rows=full[side].filter(r=>!registry.conflicts(side,r));
+    const rows=full[side].filter(r=>!registry.conflicts(side,r)&&!reserved.has(shortTitle(r.product)));
+    if(side==="train")for(const r of rows)reserved.add(shortTitle(r.product));
     const old=new Set(prior?.population?.[side]??prior?.[side]?.map(sampleId)??[]);
     data.population[side]=rows.map(sampleId);
     data.excluded+=full[side].length-rows.length;
@@ -70,7 +76,7 @@ export function planTraining(full,prior,registry=partitionHistory(prior?[prior]:
     data[side]=selected;
     data[side+"Groups"]=new Set(selected.map(r=>r.group)).size;
   }
-  data.key=digest(JSON.stringify([data.review,data.method,full.key,data.train,data.holdout,data.population]));
+  data.key=digest(JSON.stringify([data.review,data.method,data.readout,full.key,data.train,data.holdout,data.population]));
   return data;
 }
 

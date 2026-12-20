@@ -17,6 +17,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten
+import commerce_readout as readout
 from weight_audit import snapshot, fingerprint, measure
 from commerce_objective import prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss, panel
 
@@ -66,6 +67,11 @@ def check_data(data):
     for key in ("group", "image", "id"):
         if {x[key] for x in data["train"]} & {x[key] for x in data["holdout"]}:
             raise ValueError("Validation leakage")
+    if data.get("readout"):
+        if data["readout"] not in readout.SUPPORTED or data.get("method") != "product-contrast-v3":
+            raise ValueError("Unknown readout")
+        if {readout.title(x["product"]) for x in data["train"]} & {readout.title(x["product"]) for x in data["holdout"]}:
+            raise ValueError("Short title leakage")
     if len(data["train"]) < 32 or len(data["holdout"]) < 8:
         raise ValueError("Insufficient material")
 
@@ -74,6 +80,7 @@ class Task:
     def __init__(self, tok, fields, method=None):
         if method not in (None, "product-focus-v2", "product-contrast-v3"):
             raise ValueError("Unknown task method")
+        self.head = None
         self.method = method
         self.paired = method == "product-contrast-v3"
         self.focused = method is not None
@@ -100,6 +107,8 @@ class Task:
         return self.tok.encode(text, add_special_tokens=False)
 
     def sample(self, product):
+        if self.head is not None:
+            return readout.product_tokens(mx, self.encode, product)
         if self.focused:
             ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode, self.paired)
             return mx.array([ids]), mx.array(ends)
@@ -112,6 +121,9 @@ class Task:
         return mx.array([ids]), mx.array(ends)
 
     def scores(self, model, x, ends):
+        if self.head is not None:
+            feature = readout.representation(mx, model, x, ends)
+            return readout.logits(mx, self.head, feature) + self.mask
         hidden = mx.take(model.model(x)[0], ends, axis=0)
         logits = model.model.embed_tokens.as_linear(hidden) if model.args.tie_word_embeddings else model.lm_head(hidden)
         return mx.take(logits, self.tokens, axis=-1).astype(mx.float32) + self.mask
@@ -146,6 +158,36 @@ def load(model, folder):
     return report
 
 
+def open_head(folder, task, data, report):
+    if not data.get("readout") and not report.get("head"):
+        return
+    file = folder / "readout.safetensors"
+    if (data.get("readout") not in readout.SUPPORTED or report["head"]["version"] != data["readout"] or
+            sha(file) != report["head"]["sha"]):
+        raise ValueError("Mismatched product readout")
+    params = mx.load(str(file))
+    if set(params) != {"center", "weights", "bias"} or params["weights"].shape != (params["center"].size, 56) or params["bias"].shape != (7, 8):
+        raise ValueError("Invalid product readout")
+    task.head = params
+
+
+def fit_head(folder, model, task, rows, strengths, version_id, recall):
+    model.eval()
+    features = []
+    for row in rows:
+        tokens, pos = readout.product_tokens(mx, task.encode, row["product"])
+        features.append(np.asarray(readout.representation(mx, model, tokens, pos)).copy())
+    params, selected = readout.fit(rows, features, strengths, recall)
+    task.head = {name: mx.array(value) for name, value in params.items()}
+    file = folder / "readout.safetensors"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        temp = Path(tmp) / file.name
+        mx.save_safetensors(str(temp), task.head)
+        os.replace(temp, file)
+    return dict(sha=sha(file), version=version_id, rows=len(rows), tuning=selected, recall=len(recall),
+                parameters=sum(a.size for a in params.values()))
+
+
 def choices(model, task, products):
     model.eval()
     answers = []
@@ -176,8 +218,8 @@ def train(folder, model, task, data):
         prev = read(prior / "dataset.json")
         prior_task = Task(task.tok, prev["fields"], prev.get("method"))
         initial_scores = task.grade(model, valid)[0]
-        reference = (initial_scores if prior_task.method == task.method else
-                     prior_task.grade(model, valid)[0]).argmax(-1).tolist()
+        open_head(prior, prior_task, prev, loaded)
+        reference = prior_task.grade(model, valid)[0].argmax(-1).tolist()
     initial = snapshot(model)
     starting = folder / "initial.safetensors"
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -201,6 +243,15 @@ def train(folder, model, task, data):
     rows = list(data["train"])
     random.Random(42).shuffle(rows)
     strengths = balance(rows) if task.focused else [[r["weight"]] * len(NAMES) for r in rows]
+    head = None
+    if data.get("readout"):
+        recall = settings["recall"] if data["readout"] == readout.VERSION else []
+        head = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
+        # Hold the head fixed across the two evaluations. Only core LoRA tensors change.
+        initial_scores, head["loss"] = task.grade(model, valid)
+        head["predictions"] = initial_scores.argmax(-1).tolist()
+        head["scoreHash"] = hashlib.sha256(initial_scores.tobytes()).hexdigest()
+        print("trained product readout", head["parameters"], flush=True)
     def features(i):
         return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]))
     model.train()
@@ -238,7 +289,7 @@ def train(folder, model, task, data):
         os.replace(temp, weight)
     predicted = train_z.argmax(-1).tolist()
     checks = diagnostics(diagnostic, predicted)
-    checks["panel"] = "named-v2"
+    checks["panel"] = "ballot-v3" if head else "named-v2"
     checks["trainAnswers"] = [dict(image=row["image"], prediction=guess) for row, guess in zip(diagnostic, predicted)]
     runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
     runtime["python"] = ".".join(map(str, sys.version_info[:3]))
@@ -248,6 +299,8 @@ def train(folder, model, task, data):
                   logitDelta=float(np.max(np.abs(z-initial_scores))), baseline=baseline.argmax(-1).tolist(),
                   reference=reference, predictions=z.argmax(-1).tolist(), trainError=errors.tolist(),
                   scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    if head:
+        report["head"] = head
     if settings.get("priorProducts"):
         report["priorAnswers"] = choices(model, task, settings["priorProducts"])
     write(folder / "report.json", report)
@@ -263,6 +316,13 @@ def replay(folder, model, task, data):
             raise ValueError("Invalid parent")
         load(model, folder.parent / parent)
     starting = snapshot(model)
+    open_head(folder, task, data, init)
+    if task.head is not None:
+        initial_scores, loss = task.grade(model, data["holdout"])
+        head = init["head"]
+        if (initial_scores.argmax(-1).tolist() != head["predictions"] or abs(loss - head["loss"]) > 1e-5 or
+                hashlib.sha256(initial_scores.tobytes()).hexdigest() != head["scoreHash"]):
+            raise ValueError("Readout control mismatch")
     if os.environ.get("COMMERCE_VAULT_ONLY") == "1" and "initialFile" not in init:
         mx.save_safetensors(str(folder / "reconstructed.safetensors"), dict(tree_flatten(model.trainable_parameters())))
     report = load(model, folder)
@@ -280,6 +340,11 @@ def replay(folder, model, task, data):
     proof = dict(base=BASE, key=data["key"], adapter=report["adapter"], final=report["final"],
                  initial=recheck["initial"], changed=recheck["changed"], effective=recheck["effective"],
                  predictions=len(z), after=val, scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    if task.head is not None:
+        proof["head"] = report["head"]["sha"]
+        proof["logitDelta"] = float(np.max(np.abs(z - initial_scores)))
+        if proof["logitDelta"] != report["logitDelta"] or proof["logitDelta"] <= 0:
+            raise ValueError("Unverified core contribution")
     products = read(folder / "settings.json").get("priorProducts")
     if products:
         if choices(model, task, products) != report["priorAnswers"]:
@@ -312,6 +377,7 @@ def main():
         report = load(model, folder)
         if sha(folder / "dataset.json") != report["dataset"]:
             raise ValueError("Changed task definition")
+        open_head(folder, task, data, report)
         output.update(adapter=report["adapter"], decisions=choices(model, task, products))
         print(json.dumps(output), flush=True)
     else:

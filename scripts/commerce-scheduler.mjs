@@ -1,4 +1,5 @@
 import {active,busy,load,save} from "./shop-study-collect.mjs";
+import {readoutVersion} from "./commerce-training-rules.mjs";
 import {trainTick} from "./commerce-training.mjs";
 import {selfCheck,trusted} from "./commerce-self-check.mjs";
 
@@ -24,14 +25,14 @@ export async function specialistTick({offline=false,study="idle"}={}){
       return "unverified";
     }
   }
-  if(due(last,observed,pending,state,Date.now(),offline)){
+  if(last?.readout!==readoutVersion||due(last,observed,pending,state,Date.now(),offline)){
     try{
       status=await trainTick({offline});
     }catch(error){
       status="error";
       console.warn("Offline training deferred",String(error).slice(0,180));
     }
-    save("training/scheduler.json",{at:Date.now(),observed,status,offline,study,pid:process.pid});
+    save("training/scheduler.json",{at:Date.now(),readout:readoutVersion,observed,status,offline,study,pid:process.pid});
   }
   if(!busy()&&!active()){
     try{

@@ -1,5 +1,7 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {choices,priority,validateStudy,listingId} from "../dist/src/autolist/shop-study-rules.js";
+export const readoutVersion="product-readout-v2";
+export const shortTitle=s=>Array.from(s.normalize("NFKC").trim()).slice(0,16).join("");
 export const schema="cover-structure-qwen-v1";
 export const base="ea74e05c0c271485864cebc537b70e9af425b60ad29603063c46f81fec29a318";
 export const fields={...choices,headline:["1–4","5–7","8+"],subtitle:["无","1–5","6–9","10+"],points:["无","1–4","5–7","8+"]};
@@ -63,7 +65,7 @@ export function sampleId(r){
 export function needsTraining(data,previous,priorRows){
   if(data.train.length<32||data.holdout.length<8||data.trainGroups<4||data.holdoutGroups<2)return "collecting";
   if(previous.key===data.key)return "unchanged";
-  if(data.review&&data.review!==previous.review||data.method&&data.method!==previous.method)return "ready";
+  if(data.review&&data.review!==previous.review||data.method&&data.method!==previous.method||data.readout&&data.readout!==previous.readout)return "ready";
   if(previous.train){
     const old=priorRows&&new Set(priorRows.map(sampleId));
     const additions=data.added??(old?data.train.filter(r=>!old.has(sampleId(r))).length:data.train.length-previous.train);
@@ -123,6 +125,16 @@ export function evaluate(data,r){
   if(paired&&(r.method!==data.method||r.examples!==data.train.length||r.loss?.length!==steps||!r.loss.every(Number.isFinite)||
       r.contrasts?.length!==Object.keys(fields).length||!r.contrasts.every(n=>Number.isInteger(n)&&n>=0&&n<=Math.floor(data.train.length/2))))
     throw Error("Invalid paired training receipt");
+  let control;
+  if(data.readout||r.head){
+    if(!paired||!["product-readout-v1",readoutVersion].includes(data.readout)||r.head?.version!==data.readout||!hash(r.head.sha)||!hash(r.head.scoreHash)||
+        !Number.isFinite(r.head.loss)||r.head.rows!==data.train.length||!Number.isSafeInteger(r.head.parameters)||r.head.parameters<=0||
+        r.head.tuning?.length!==7||!r.head.tuning.every(t=>[0.12,0.4,1].includes(t.penalty)&&[0.55,1].includes(t.offset)))
+      throw Error("Invalid readout control");
+    const titles=new Set(data.train.map(r=>shortTitle(r.product)));
+    if(data.holdout.some(r=>titles.has(shortTitle(r.product))))throw Error("Short title overlap");
+    control=metrics(data,r.head.predictions);
+  }
   const majority=Object.entries(fields).map(([,vals],i)=>{
     const counts=vals.map((_,j)=>data.train.filter(row=>row.y[i]===j).length);
     return counts.indexOf(Math.max(...counts));
@@ -134,10 +146,10 @@ export function evaluate(data,r){
   const learned=(k,i)=>!paired||r.contrasts[i]>0&&after.per[k]>swapped.per[k]+1e-9;
   const flat=Object.keys(fields).filter((k,i)=>new Set(r.predictions.map(row=>row[i])).size<2);
   const weak=Object.keys(fields).filter((k,i)=>flat.includes(k)||!learned(k,i)||after.per[k]<=naive.per[k]||after.per[k]<0.7||after.per[k]<reference.per[k]).sort((a,b)=>after.per[a]-after.per[b]);
-  const allowed=Object.keys(fields).filter((k,i)=>!flat.includes(k)&&learned(k,i)&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
-  const improved=r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean,swapped?.mean??0)&&allowed.length>0;
+  const allowed=Object.keys(fields).filter((k,i)=>!flat.includes(k)&&learned(k,i)&&(!control||after.per[k]>=control.per[k])&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
+  const improved=(!control||after.mean>=control.mean)&&r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean,swapped?.mean??0)&&allowed.length>0;
   const shops=new Set(data.train.filter(x=>x.weight>1).map(x=>x.code));
   const qualified=improved&&shops.size>=2&&data.holdout.length>=20&&data.holdoutGroups>=3&&
     Object.keys(fields).every(k=>after.per[k]>=reference.per[k]-0.05);
-  return {naive,before,after,reference,weak,flat,swapped,allowed:qualified?allowed:[],qualified,improved,shops:shops.size};
+  return {naive,before,after,reference,weak,flat,swapped,...(control?{control}:{}),allowed:qualified?allowed:[],qualified,improved,shops:shops.size};
 }

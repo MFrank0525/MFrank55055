@@ -117,7 +117,7 @@ async function scheduledPass(service){
     console.warn("Scene learning deferred",String(error).slice(0,180));
   }
   const study=await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick());
-  const offline=["complete","hold","backoff","login required","retry"].includes(study);
+  const offline=["complete","hold","backoff","login required","retry","waiting-compass"].includes(study);
   if(offline)await runStage(service,"local",async()=> (await import("./shop-study-worker.mjs")).reviewIdle());
   await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick({offline,study}));
 }

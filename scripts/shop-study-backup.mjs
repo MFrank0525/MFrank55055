@@ -56,7 +56,7 @@ export function repairMissing(home,dest,key,signal){
   const missing=[];
   for(const [rel,id] of records){
     signal?.throwIfAborted();
-    if(!/^(?:adapters|commerce\/runs)\/[a-f0-9]{64}\/(?:(?:adapter|initial)\.safetensors|(?:manifest|report|settings|dataset|replay|evaluation)\.json)$/.test(rel))continue;
+    if(!/^(?:adapters|commerce\/runs)\/[a-f0-9]{64}\/(?:(?:adapter|initial|readout)\.safetensors|(?:manifest|report|settings|dataset|replay|evaluation)\.json)$/.test(rel))continue;
     const file=path.join(home,rel);
     if(fs.existsSync(file)){
       if(!fs.lstatSync(file).isFile()||hash(fs.readFileSync(file))!==id)throw Error("Conflicting retained artifact "+rel);

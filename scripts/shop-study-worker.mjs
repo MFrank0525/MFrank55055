@@ -4,7 +4,8 @@ import {fileURLToPath} from "node:url";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay,cursor,advance} from "../dist/src/autolist/shop-study-rules.js";
 import {library} from "../dist/src/autolist/scene-learning.js";
-import {active,busy,root,vault,background,read,load,save,captureStore,recordFailure} from "./shop-study-collect.mjs";
+import {active,busy,root,vault,background,read,load,save,captureStore,recordFailure,platformStop} from "./shop-study-collect.mjs";
+import {planRecheck,visitFor} from "./shop-study-recovery.mjs";
 import {learnStore,rebuild,refreshReport} from "./shop-study-learn.mjs";
 import {validatePending} from "./shop-study-validate.mjs";
 import {notifyHold} from "./shop-study-alert.mjs";
@@ -22,14 +23,24 @@ export async function runStep(state,signal,io){
   if(state.phase==="learn"){
     const pending=await io.learn(state,signal);
     signal.throwIfAborted();
-    const next=pending?state:advance(state,"learn",Date.now(),pending);
+    // Finish a same-day recheck even when every image was already cached.
+    const now=Date.now();
+    if(!pending&&state.recheck>now&&chinaDay(state.at)===chinaDay(now)){
+      await io.publish(state);
+      return {next:state,result:"waiting-compass",pending};
+    }
+    const next=pending?state:advance(state,"learn",now,pending);
     await io.publish(next);
     return {next,result:pending?"learning":"shop-complete",pending};
   }
   const data=await io.read(state,signal);
   signal.throwIfAborted();
   if(data.code!==state.code)throw Error("wrong shop");
-  return {next:advance(state,state.phase,data.at),result:state.phase+"-saved"};
+  const next=advance(state,state.phase,data.at);
+  if(state.phase==="compass")return {next:planRecheck(next,data,Date.now()),
+    result:data.unavailable?"compass-deferred":data.gaps?.length?"compass-partial":"compass-saved"};
+  delete next.recheck;
+  return {next,result:state.phase+"-saved"};
 }
 async function observe(state,signal,limit){
   const restored=ensureWeights(signal);
@@ -91,12 +102,13 @@ export async function studyTick({short=false}={}){
     if(!fs.existsSync(path.join(root,"signed-in")))return "login required";
     if(fs.existsSync(path.join(root,"hold")))return "hold";
     const retry=path.join(root,"ordered-retry.json");
-    const state=position();
+    const state=visitFor(position(),Date.now());
     if(state.phase==="complete")return "complete";
     if(short&&state.phase!=="learn")return "waiting";
     if(fs.existsSync(retry)){
       const failure=read(retry);
-      if(failure.code===state.code&&failure.kind===state.phase&&failure.next>Date.now())return "backoff";
+      if(failure.code===state.code&&failure.kind===state.phase&&failure.next>Date.now()&&
+          (!failure.catalogAt||failure.catalogAt===state.at))return "backoff";
     }
     save(name,state);
     try{
@@ -109,7 +121,7 @@ export async function studyTick({short=false}={}){
       atomicWriteJson(path.join(root,"worker.json"),{at:new Date().toISOString(),shop:state.code,step:state.phase,result,pending,next:next.code});
       return result;
     }catch(error){
-      if(signal.aborted)return "yielded";
+      if(signal.aborted&&!platformStop(error))return "yielded";
       const result=recordFailure(state,error);
       if(result==="hold")await relay();
       return result;

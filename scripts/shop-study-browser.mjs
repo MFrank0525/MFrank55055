@@ -1,3 +1,4 @@
+import {watchCompassAccess} from "./shop-study-signals.mjs";
 import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,16 +30,18 @@ async function isolated(signal,trace){
   try{
     signal.throwIfAborted();
     watchDoudianAccess(context);
+    const guard=watchCompassAccess(context);
     const page=context.pages()[0]??await context.newPage();
     page.setDefaultTimeout(12000);
     page.setDefaultNavigationTimeout(24000);
     markAnalysis(page,async (tab,wait)=>{
       signal.throwIfAborted();
       trace.push(wait);
+      await guard();
       await assertDoudianAccess(tab);
       if(tab.url().includes("/login"))throw Error("login required");
     });
-    return {page,close};
+    return {page,close,guard};
   }catch(e){await close();throw e}
 }
 
@@ -54,7 +57,7 @@ async function check(page,shop){
 
 export async function inShop(shop,signal,action){
   const started=Date.now(),trace=[];
-  const {page,close}=await isolated(signal,trace);
+  const {page,close,guard}=await isolated(signal,trace);
   const receipt={started,shop:shop.shopCode,trace};
   const name=shop.shopCode+"-"+started+".json";
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),"study-"));
@@ -78,6 +81,7 @@ export async function inShop(shop,signal,action){
     await check(page,shop);
     const result=await action(page);
     await assertDoudianWorkspace(page.context());
+    await guard();
     receipt.result="complete";
     return result;
   }catch(error){
@@ -87,9 +91,10 @@ export async function inShop(shop,signal,action){
       }
     }
     const evidence=doudianEvidence(page.context());
-    receipt.result=evidence?.code??(signal.aborted?"yielded":"stopped");
-    receipt.source=evidence?.source;
-    throw Object.assign(error,{source:evidence?.source,trace:name});
+    if(!signal.aborted)try{await guard()}catch(e){if(e.source)error=e}
+    receipt.result=evidence?.code??(error?.source?error.message:signal.aborted?"yielded":"stopped");
+    receipt.source=evidence?.source??error.source;
+    throw Object.assign(error,{source:receipt.source,trace:name});
   }finally{
     await close();
     atomicWriteJson(path.join(os.homedir(),"MFrank55055-commerce","timing",name),{...receipt,finished:Date.now()});

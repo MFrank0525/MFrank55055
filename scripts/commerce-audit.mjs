@@ -24,7 +24,9 @@ export function inventory(home=path.dirname(library)){
       if(!fs.existsSync(manifest)&&!scene)continue;
       const r=read(manifest),actual=hash(file);
       if(actual!==r.adapter||r.base!==base||(scene?actual!==key:r.key!==key))throw Error("Invalid adapter "+key);
-      weights.push({section,key,actual});
+      if(r.head&&(!valid(r.head.sha)||hash(path.join(folder,key,"readout.safetensors"))!==r.head.sha))
+        throw Error("Invalid product readout "+key);
+      weights.push({section,key,actual,...(r.head?{head:r.head.sha}:{})});
     }
   }
   return {weights,stamp:digest(JSON.stringify(weights))};

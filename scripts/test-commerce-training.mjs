@@ -13,7 +13,7 @@ assert.equal(needsTraining(makeSet(samples.slice(0,3)),{}),"collecting");
 assert.equal(makeSet([{...samples[0],study:{...study,readable:false}}]).train.length,0);
 assert.throws(()=>verifyUpdate({changed:0}));
 assert.throws(()=>evaluate(data,{}));
-import {base,fields} from "./commerce-training-rules.mjs";
+import {base,fields,readoutVersion,shortTitle} from "./commerce-training-rules.mjs";
 const hash="a".repeat(64);
 const mock={base,key:data.key,adapter:hash,initial:"b".repeat(64),final:"c".repeat(64),total:303104,
  changed:58,delta:0.02,effective:1,logitDelta:1,tensors:12,before:2,after:1,steps:data.train.length,
@@ -32,6 +32,15 @@ const steps=Math.ceil(dual.train.length/2);
 const paired={...better,method:dual.method,steps,examples:dual.train.length,loss:Array(steps).fill(1),contrasts:[5,0,0,5,0,0,0]};
 const pairResult=evaluate(dual,paired);
 assert.equal(pairResult.qualified,true);
+const classified={...dual,readout:readoutVersion};
+const head={version:readoutVersion,sha:hash,scoreHash:hash,rows:dual.train.length,parameters:72,loss:1,
+  tuning:Array.from({length:7},()=>({penalty:0.4,offset:1})),predictions:paired.predictions};
+assert.equal(evaluate(classified,{...paired,head}).control.mean,1);
+assert.throws(()=>evaluate(classified,paired),/readout/);
+assert.throws(()=>evaluate(classified,{...paired,head:{...head,sha:""}}),/readout/);
+assert.equal(shortTitle(" Ａ"+"品".repeat(20)),"A"+"品".repeat(15));
+const dropped=paired.predictions.map((r,i)=>i?r:[1-r[0],...r.slice(1)]);
+assert.equal(evaluate(classified,{...paired,head,predictions:dropped}).qualified,false);
 assert.ok(pairResult.swapped.mean<pairResult.after.mean);
 assert.ok(pairResult.swapped.per.style<1);
 assert.equal(pairResult.swapped.per.layout,1);

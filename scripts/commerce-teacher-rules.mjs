@@ -1,6 +1,6 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {family} from "../dist/src/autolist/shop-study-rules.js";
-import {fields} from "./commerce-training-rules.mjs";
+import {fields,shortTitle} from "./commerce-training-rules.mjs";
 import {reviewMistakes} from "./commerce-practice.mjs";
 
 const keys=Object.keys(fields);
@@ -25,12 +25,15 @@ export function makeExam(run,data){
   reviewMistakes(data,answers);
   const examples=new Map(data.train.map(row=>[row.image,row]));
   const seed=hash([teacherPolicy,run.key,run.adapter,run.manifest]);
+  const numbered=run.readout==="product-readout-v2";
+  const compact=numbered||run.diagnostics.panel==="ballot-v3";
   const choices=answers.map(({image,prediction})=>{
     const sample=examples.get(image);
     if(!valid(sample.qualityKey)||!valid(image))throw Error("Unverified sample");
     return {image,qualityKey:sample.qualityKey,group:sample.group,label:family(sample.product),truth:sample.y,
       prediction,score:sample.weight,rank:digest(seed+image)};
-  }).filter(r=>r.label).sort((a,b)=>b.score-a.score||a.rank.localeCompare(b.rank));
+  }).filter(r=>r.label).sort((a,b)=>(compact?Number(differences(b)>0)-Number(differences(a)>0):0)||
+    b.score-a.score||a.rank.localeCompare(b.rank));
   const selected=[];
   for(const r of choices){
     if(selected.length===6)break;
@@ -42,8 +45,8 @@ export function makeExam(run,data){
   const repeat=rows.slice().sort((a,b)=>differences(b)-differences(a))[0];
   rows.push({...repeat,side:other(repeat.side),mirror:true});
   rows.sort((a,b)=>digest(a.rank+a.side).localeCompare(digest(b.rank+b.side)));
-  const named=run.diagnostics.panel==="named-v2";
-  const ticket=hash(named?[seed,rows,"named-v2"]:[seed,rows]).slice(0,24);
+  const named=compact||run.diagnostics.panel==="named-v2";
+  const ticket=hash(named?[seed,rows,numbered?"numbered-v4":run.diagnostics.panel]:[seed,rows]).slice(0,24);
   const lines=rows.map((r,i)=>{
     const a=phrase(r.prediction),b=phrase(r.truth);
     if(named){
@@ -62,8 +65,11 @@ export function makeExam(run,data){
     "每项只填一个大写字母。A或B为该项更合适的方案，T为两者都合理且相当，X为都不合适，U为信息不足。相同项只能给T、X或U。逐项判断，不能仅因左右顺序选优。",
     ...(named?["只在各编号的方括号内比较。标了‘同’代表该项两边完全一样，先为这些位置填T、X或U，再逐项核对不同的备选。"]:[]),
     ...lines,
-    '仅返回一个JSON对象，ticket原样照抄，votes为按题号顺序的'+rows.length+'个字符串，每串恰好七个字母。不要解释，不要代码块。格式为 {"ticket":"'+ticket+'","votes":["七个字母", "其余题目依次填写"]}'].join("\n");
-  return {policy:teacherPolicy,key:run.key,adapter:run.adapter,ticket,rows,prompt,named};
+    ...(numbered?["按题号逐行填空。每题的七项分别填一个字母，保留空格分隔，不要写任何表达式。仅输出 JSON，必须保留全部题号，原样照抄 ticket。每一个 ? 替换为 A、B、T、X、U 之一。",
+      JSON.stringify({ticket,votes:Object.fromEntries(rows.map((_,i)=>[i+1,"? ? ? ? ? ? ?"]))},null,2)]:compact?["本轮输出改用二维数组。每题占一行，每行按编号从1到7分别填写七个独立的字母。每个问号替换为A、B、T、X或U之一。不要合并、删减，不要写代码或解释，直接返回下列JSON。",
+      JSON.stringify({ticket,votes:rows.map(()=>Array(7).fill("?"))})]:[
+    '仅返回一个JSON对象，ticket原样照抄，votes为按题号顺序的'+rows.length+'个字符串，每串恰好七个字母。不要解释，不要代码块。格式为 {"ticket":"'+ticket+'","votes":["七个字母", "其余题目依次填写"]}'])].join("\n");
+  return {policy:teacherPolicy,key:run.key,adapter:run.adapter,ticket,rows,prompt,named,compact,numbered};
 }
 function differences(r){return r.truth.filter((v,k)=>r.prediction[k]!==v).length}
 
@@ -78,6 +84,18 @@ export function envelope(text){
 }
 export function judge(exam,text){
   const reply=envelope(text);
+  if(exam.numbered&&reply?.votes&&typeof reply.votes==="object"&&!Array.isArray(reply.votes)){
+    const ids=exam.rows.map((_,i)=>String(i+1));
+    if(Object.keys(reply.votes).join()!==ids.join())throw Error("Invalid teacher reply");
+    reply.votes=ids.map(id=>reply.votes[id]);
+  }
+  if(exam.numbered&&Array.isArray(reply?.votes)){
+    reply.votes=reply.votes.map(v=>typeof v==="string"&&/^[ABTXU](?:[ \t]+[ABTXU]){6}$/.test(v)?v.replace(/[ \t]+/g,""):v);
+  }
+  if(exam.compact&&Array.isArray(reply?.votes)&&reply.votes.every(row=>Array.isArray(row)&&row.length===7&&
+      row.every(v=>typeof v==="string"&&/^[ABTXU]$/.test(v)))){
+    reply.votes=reply.votes.map(row=>row.join(""));
+  }
   if(reply?.ticket!==exam.ticket||Object.keys(reply).sort().join()!=="ticket,votes"||
      !Array.isArray(reply.votes)||reply.votes.length!==exam.rows.length||
      !reply.votes.every(x=>typeof x==="string"&&/^[ABTXU]{7}$/.test(x)))throw Error("Invalid teacher reply");
@@ -133,6 +151,18 @@ export function pastQuestions(batches){
   }
   const ordered=[...tasks.values()].sort((a,b)=>a.id.localeCompare(b.id));
   return {tasks:ordered,products:[...new Set(ordered.map(t=>t.product))]};
+}
+// Only constrain an existing, independently verified training label. Never import
+// an answer from chat. A changed label or two conflicting short titles disqualify it.
+export function trainingRecall(data,history){
+  const verified=new Set(history.tasks.map(t=>t.id));
+  const tasks=[];
+  for(const r of data.train)for(const i of keys.keys()){
+    if(!r.teacherFocus?.includes(i)&&!verified.has(lessonId(r,i)))continue;
+    if(data.train.some(x=>shortTitle(x.product)===shortTitle(r.product)&&x.y[i]!==r.y[i]))continue;
+    tasks.push([r.image,i]);
+  }
+  return tasks;
 }
 export function scorePast(history,settings,answers){
   if(!history.tasks.length&&!settings.priorProducts&&!answers)return;

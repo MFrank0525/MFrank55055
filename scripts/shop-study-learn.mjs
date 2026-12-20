@@ -1,3 +1,4 @@
+import {isPending} from "./shop-study-recovery.mjs";
 import {deliveryStatus} from "./shop-study-alert.mjs";
 import {resolveLabel} from "./shop-study-second.mjs";
 import {validatedStudy} from "./shop-study-validate.mjs";
@@ -103,12 +104,13 @@ export function reports(at=Date.now(),codeOnly){
     const catalog=load(snapshotPath("catalog",code,at));
     if(!catalog)return [];
     const compass=load(snapshotPath("compass",code,at));
+    const deferred=!compass&&isPending(catalog,load(snapshotPath("pending-compass",code,at)));
     const rows=join(catalog,compass);
     return [{code,at:catalog.at,total:catalog.total,top:rows.filter(r=>r.rank).length,
       isolated:rows.filter(r=>!load(lesson(r.img))&&stillInvalid(load(rejected(r.img)))).length,
       newListed:rows.filter(r=>r.listed>=catalog.at-30*day).length,
       freshSales:rows.filter(r=>r.freshSale).length,compass:compass?.rows.length??null,
-      matched:rows.filter(r=>r.signals.cardOrders>0).length,details:compass?.details??0,
+      deferred,channelGaps:compass?.gaps?.length??0,matched:rows.filter(r=>r.signals.cardOrders>0).length,details:compass?.details??0,
       naturalSearch:rows.filter(r=>r.signals.naturalSearchOrders>0).length,rows}];
   });
 }
@@ -173,7 +175,7 @@ export function rebuild(state,now=Date.now()){
 }
 export function status(){
   const sequence=load("sequence.json");
-  const shops=orderedReports(sequence).map(({rows,...r})=>({...r,links:rows.length,studied:r.compass===null?0:rows.filter(x=>load(lesson(x.img))).length}));
+  const shops=orderedReports(sequence).map(({rows,...r})=>({...r,links:rows.length,studied:r.compass===null&&!r.deferred?0:rows.filter(x=>load(lesson(x.img))).length}));
   const count=d=>fs.existsSync(path.join(root,d))?fs.readdirSync(path.join(root,d)).length:0;
   const service={};
   for(const stage of ["study","teacher","local","specialist","power","alert"]){
@@ -185,7 +187,7 @@ export function status(){
 }
 export async function learnStore(state,signal,n=16){
   const shop=reports(state.at,state.code)[0];
-  if(!shop||shop.compass===null||state.phase!=="learn")throw Error("missing verified shop inputs");
+  if(!shop||(shop.compass===null&&!shop.deferred)||state.phase!=="learn"||state.at!==shop.at)throw Error("missing verified shop inputs");
   const todo=queue(shop.rows);
   let done=0;
   for(const row of todo){

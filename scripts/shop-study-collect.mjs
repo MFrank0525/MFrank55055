@@ -6,6 +6,7 @@ import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay} from "../dist/src/autolist/shop-study-rules.js";
+import {nextFailure} from "./shop-study-recovery.mjs";
 import {inShop,collectListings} from "./shop-study-browser.mjs";
 import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
 import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
@@ -85,14 +86,20 @@ export async function captureStore(state,signal){
   for(const prior of state.completed){
     if(load(snapshotPath(kind,prior.code,prior.at))?.shop===data.shop)throw Error("duplicate shop");
   }
-  save(snapshotPath(kind,state.code,data.at),data);
+  save(snapshotPath(data.unavailable?"pending-compass":kind,state.code,data.at),data);
   return data;
 }
-export function recordFailure(state,error){
+export function platformStop(error){
   const reason=safeError(error);
-  const hold=doudianHoldIn(reason)||reason==="login required"||reason==="image rate limited";
-  const result={kind:state.phase,code:state.code,reason,at:Date.now(),next:Date.now()+15*60000,
+  return !!doudianHoldIn(reason)||reason==="login required"||reason==="image rate limited";
+}
+export function recordFailure(state,error){
+  const reason=safeError(error),hold=platformStop(error);
+  const at=Date.now(),retry=path.join(root,"ordered-retry.json");
+  const prior=!hold&&fs.existsSync(retry)?read(retry):null;
+  const result={kind:state.phase,code:state.code,reason,at,...nextFailure(prior,state,at),
     source:error?.source,trace:error?.trace};
+  if(!hold)save("failures/"+at+".json",result);
   atomicWriteJson(path.join(root,hold?"hold":"ordered-retry.json"),result);
   return hold?"hold":"retry";
 }

@@ -31,12 +31,16 @@ td:nth-child(3){min-width:230px;white-space:normal}
 @media(max-width:690px){article{display:block}img{width:100%}body{font-size:14px}}
 `;
 export function render(shops,lookup,now,review=()=>undefined){
-  const rows=shops.flatMap(shop=>shop.rows.map(row=>({...row,code:shop.code,ready:shop.compass!=null,period:week(shop.at??now)}))
+  const rows=shops.flatMap(shop=>shop.rows.map(row=>({...row,code:shop.code,ready:shop.compass!=null||shop.deferred,period:week(shop.at??now)}))
     .sort((a,b)=>priority(b)-priority(a)||Number(b.freshSale)-Number(a.freshSale)||(a.rank??Infinity)-(b.rank??Infinity)));
   const counts={usable:0,disputed:0,waiting:0};
   const progress=shops.map(shop=>{
     const verified=shop.compass!=null;
-    const n=k=>verified?shop.rows.filter(r=>signals(r)[k]).length:"—";
+    const n=k=>{
+      if(!verified)return "—";
+      const found=shop.rows.filter(r=>signals(r)[k]).length;
+      return shop.channelGaps&&!["paid","fresh"].includes(k)?(found?"≥"+found:"—"):found;
+    };
     return "<tr>"+[shop.code,shop.rows.filter(r=>r.rank).length,shop.rows.filter(r=>r.fresh).length,
       n("paid"),n("fresh"),n("natural"),n("search"),n("direct")].map(x=>"<td>"+esc(x)+"</td>").join("")+"</tr>";
   }).join("");
@@ -75,6 +79,8 @@ export function render(shops,lookup,now,review=()=>undefined){
   return '<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>主图学习日报</title>'+
     '<style>'+style+'</style><body id="top">'+
     '<h1>主图学习日报 · '+chinaDay(now)+'</h1><p>商品管理 '+shops.length+'/20 店　罗盘 '+shops.filter(s=>s.compass!=null).length+'/20 店　去重链接 '+rows.length+' 条　已读图 '+photos.length+' 条　单图格式异常隔离 '+shops.reduce((n,s)=>n+(s.isolated??0),0)+' 条</p>'+
+    shops.filter(s=>s.deferred||s.channelGaps).map(s=>"<p>"+esc(s.code)+" 店"+
+      (s.deferred?"罗盘暂不可用，仅学习已核实的商品主图。":esc(s.channelGaps)+" 条链接缺少渠道明细，仅计已核实成交。")+"缺失项不作零成交处理。</p>").join("")+
     '<p>按链接统计，文字复核通过 '+counts.usable+' 条，暂不使用 '+counts.disputed+' 条，待复核 '+counts.waiting+' 条。训练按图片去重，复核通过不代表已训练或已用于生产。</p>'+
     '<section><table class="overview"><thead><tr>'+["店","销量前 200","新上","近七日成交","新上且成交","自然","搜索","明确自然搜索"].map(x=>"<th>"+x+"</th>").join("")+'</tr></thead><tbody>'+progress+'</tbody></table></section>'+
     '<p>上表按商品链接计数。新上指近 30 日内创建并上架。自然与搜索可能重叠。自然搜索仅计入罗盘明确标注的自然搜索成交。</p>'+

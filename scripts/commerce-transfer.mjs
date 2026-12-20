@@ -50,7 +50,7 @@ export async function restoreTest(signal,key,foreign){
     if(out.adapter!==r.adapter||JSON.stringify(out.decisions)!==JSON.stringify(r.predictions.slice(0,queries.length)))
       throw Error("Recovered model did not reproduce offline decisions");
     const result={at:Date.now(),run,manifest:s.manifest,files:count,adapters:files.weights.length,
-      retained,vaultOnly:true,realDecisions:queries.length,base,foreign,direct,fallback,adapter:r.adapter,final:r.final,
+      retained,vaultOnly:true,realDecisions:queries.length,base,foreign,direct,fallback,adapter:r.adapter,head:r.head?.sha,final:r.final,
       matched:r.predictions.length,scoreHash:r.scoreHash};
     save("training/restore/"+run+".json",result);
     return result;

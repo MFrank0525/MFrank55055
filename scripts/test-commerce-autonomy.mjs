@@ -47,6 +47,9 @@ assert.ok(trusted(verified,latest,now));
 assert.equal(trusted(verified,latest,now+day),false);
 assert.equal(trusted(verified,{...latest,key:"wrong"},now),false);
 assert.equal(checkDue(verified,latest,now),false);
+const missingHead={...latest,head:digest("trained-readout")};
+await assert.rejects(verifyLocal(missingHead,signal,{...io,read:f=>f.includes("history")?missingHead:undefined,
+  restore:async()=>proof}),/Backup/);
 assert.equal(checkDue({...verified,recovered:5},latest,now),true);
 assert.equal(trusted({...verified,automatic:false},latest,now),false);
 assert.equal(checkDue(verified,latest,now+day),true);

@@ -6,6 +6,10 @@ import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
 import {resolveBrowserExecutable} from "../dist/src/browser/launch.js";
 import {observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
+import {watchCompassAccess} from "./shop-study-signals.mjs";
+import {cardView} from "./shop-study-compass.mjs";
+import {week} from "../dist/src/autolist/shop-study-rules.js";
+import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {detectCurrentShopName} from "../dist/src/business/publish-from-spu/shop-switch-action.js";
@@ -36,19 +40,29 @@ async function confirm(signal){
   const context=await chromium.launchPersistentContext(path.resolve("data/shop-study-profile"),{
     executablePath:resolveBrowserExecutable(),headless:false,viewport:null,timeout:25000});
   watchDoudianAccess(context);
+  const guard=watchCompassAccess(context);
   const close=()=>context.close().catch(()=>{});
   signal.addEventListener("abort",close,{once:true});
   const seen=new Set(notified?[event.reason]:[]);
   async function blocked(reason,source){
     if(!seen.has(reason)){
       seen.add(reason);
-      fs.renameSync(hold,hold+"."+event.at);
+      fs.copyFileSync(hold,hold+"."+event.at);
       recordFailure(state,Object.assign(Error(reason),{source}));
       event=read(hold);
       console.log("已暂停，请在学习窗口按平台要求处理。",source);
       console.log("Feishu",await notifyHold());
     }
-    if(reason==="doudian_rate_limited")throw Error("已限流，请按平台提示等待。");
+    if(reason==="doudian_rate_limited"){
+      if(read(hold).at===event.at)atomicWriteJson(hold,{...event,source,next:Date.now()+900000});
+      throw Error("已限流，请按平台提示等待。");
+    }
+  }
+  async function checkReport(){
+    try{await guard()}catch(e){
+      if(e.source)await blocked(e.message,e.source);
+      throw Error("未能确认罗盘恢复，保持暂停。");
+    }
   }
   async function ready(page,compass){
     let confirmed=0;
@@ -56,6 +70,7 @@ async function confirm(signal){
       await waitForAnalysis(page);
       signal.throwIfAborted();
       if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
+      if(compass)await checkReport();
       const probe=await observeDoudianAccess(page).catch(()=>null);
       if(!probe){confirmed=0;continue}
       if(probe.code){
@@ -93,6 +108,17 @@ async function confirm(signal){
         page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
       await tab.waitForLoadState("domcontentloaded");
       await ready(tab,true);
+      if(event.reason==="doudian_rate_limited"){
+        try{
+          await cardView(tab,shop,week(Date.now()),signal,guard);
+          await ready(tab,true);
+        }catch(e){
+          if(e.source)await blocked(e.message,e.source);
+          if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
+          throw Error("商品卡报表未通过核对，保持暂停。");
+        }
+      }
+      await checkReport();
     }
     signal.throwIfAborted();
     if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");

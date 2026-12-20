@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { cardView } from "./shop-study-compass.mjs";
+import { watchCompassAccess } from "./shop-study-signals.mjs";
 import { assertDoudianAccess, assertDoudianWorkspace, watchDoudianAccess, observeDoudianAccess, doudianEvidence } from "../dist/src/browser/doudian-access-action.js";
 import { visibleDoudianHold, doudianHoldIn } from "../dist/src/browser/doudian-access-rules.js";
 import { isDoudianLoginRequiredFailure } from "../dist/src/autolist/doudian-login-recovery-rules.js";
@@ -75,6 +77,32 @@ try {
   await assert.rejects(assertDoudianWorkspace(context),new RegExp(limited));
   await assert.rejects(assertDoudianAccess(await context.newPage()),new RegExp(limited));
   assert.equal(doudianEvidence(context).source,"http-429");
+
+  // Reproduce a silent Compass business limit over HTTP 200 in a fully
+  // routed local fixture. Do not click the card if the initial view is limited.
+  for(const phase of ["landing","card","healthy"]){
+    const isolated=await browser.newContext({serviceWorkers:"block"});
+    const guard=watchCompassAccess(isolated);
+    watchDoudianAccess(isolated);
+    const q=await isolated.newPage();
+    const link="/compass_api/shop/product/product/product_list?sale_type=1&terminal_type=0&begin_date=2026/12/13+00:00:00&end_date=2026/12/19+00:00:00";
+    let clicks=0;
+    await isolated.route("**/*",route=>{
+      const uri=new URL(route.request().url());
+      if(uri.pathname==="/shop/commodity/product-list")return route.fulfill({contentType:"text/html",body:
+        '<meta charset="utf-8"><div>演示店</div><div>2026/12/13 - 2026/12/19</div><label><span>商品卡</span></label>'+
+        '<script>fetch("'+link+'&content_type=0");document.querySelector("span").onclick=()=>fetch("'+link+'&content_type=4")</script>'});
+      const selected=uri.searchParams.get("content_type")==="4";
+      if(selected)clicks++;
+      return route.fulfill({status:200,json:phase===(selected?"card":"landing")?
+        {code:11001,msg:"请求过于频繁，请稍后再试",data:null}:{code:0,data:[{}],page_result:{page_no:1,total:1}}});
+    });
+    const confirm=cardView(q,{watermarkText:"演示店"},{from:"2026-12-13",to:"2026-12-19"},new AbortController().signal,guard);
+    if(phase==="healthy")assert.equal(await confirm,"available");
+    else await assert.rejects(confirm,{message:limited,source:"compass-11001"});
+    assert.equal(clicks,phase==="landing"?0:1);
+    await isolated.close();
+  }
 } finally {
   await browser.close();
 }

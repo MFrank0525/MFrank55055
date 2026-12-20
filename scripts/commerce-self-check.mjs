@@ -14,7 +14,7 @@ const run=promisify(execFile);
 const statusFile="training/self-check.json";
 export function isBound(proof,s){
   return !!s?.key&&proof?.run===s.key&&proof.vaultOnly===true&&proof.base===s.base&&
-    proof.adapter===s.adapter&&proof.final===s.final&&proof.manifest===s.manifest&&
+    proof.adapter===s.adapter&&proof.head===s.head&&proof.final===s.final&&proof.manifest===s.manifest&&
     proof.matched===s.checked&&proof.matched>0&&proof.realDecisions===3&&
     proof.retained?.base===s.base&&proof.retained.files>0&&proof.retained.bytes>0;
 }
@@ -38,7 +38,7 @@ export async function verifyLocal(state,signal,io){
     signal.throwIfAborted();
     if(!/^[0-9a-f]{64}$/.test(key))throw Error("Invalid checkpoint identity");
     const snapshot=io.read("training/history/"+key+".json");
-    if(snapshot?.key!==key||key===state.key&&(snapshot.adapter!==state.adapter||snapshot.final!==state.final||
+    if(snapshot?.key!==key||key===state.key&&(snapshot.adapter!==state.adapter||snapshot.head!==state.head||snapshot.final!==state.final||
         snapshot.manifest!==state.manifest||snapshot.checked!==state.checked))throw Error("History mismatch");
     let proof=io.read("training/restore/"+key+".json");
     if(!isBound(proof,snapshot)){
