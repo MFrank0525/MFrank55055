@@ -1,6 +1,7 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {day} from "../dist/src/autolist/shop-study-rules.js";
 import {screened} from "./commerce-forward-rules.mjs";
+import {productionOrigin} from "./commerce-lineage.mjs";
 import {fullReadout} from "./commerce-training-rules.mjs";
 
 export const queueFile="training/forward/queue.json";
@@ -30,7 +31,7 @@ export function refreshQueue(io,trial,live){
     const expires=run.finished+14*day;
     const reason=!run.checks?.qualified?"failed-screen":run.readout!==fullReadout?"insufficient-contrast":
       !screened(run,teacher).length?"not-supported":
-      now>expires||(run.parent??null)!==(live?.key??null)?"expired":null;
+      now>expires||productionOrigin(run)!==(live?.key??null)?"expired":null;
     const entry={key,at:teacher.at,expires,receipt:hash(teacher)};
     if(reason)archived.push({...entry,reason});
     else items.push(entry);

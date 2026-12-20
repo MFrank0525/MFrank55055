@@ -107,11 +107,15 @@ export function reportLines(s){
       (c.control?"原始字母题使用不同输出形式，不能据此计算微调增益。":"原始字母题参考值 "+pct(c.before.mean)+"。"),
     "", swapped?(c.swapped?"本轮错配对照":"历史结果补算的错配对照")+"为 "+pct(swapped.mean)+"。将其他商品组的预测换给当前商品，逐一计算匹配率后取平均。"+
       (c.after.mean>swapped.mean+1e-9?"本轮高于错配对照。":"本轮未超过错配对照。"):"未取得错配对照数据。",
-    ...(c.control?["","已用训练商品分组校准七项分类器，独立保存 "+s.headParameters.toLocaleString("en-US")+" 个参数。固定分类器后，核心 LoRA 更新前匹配率 "+pct(c.control.mean)+"，更新后 "+pct(c.after.mean)+"。差值 "+((c.after.mean-c.control.mean)*100).toFixed(2)+" 个百分点。"]:[]),
-    ...(s.contrasts?["","核心 LoRA 更新时每张图使用一次，共 "+s.steps+" 次参数更新。只在两件商品分组不同且该项标注不同的情况下计算成对差异。"]:[]),
+    ...(c.control?["",(s.parentHead?"继承父代七项分类器，保持全部参数不变，共 ":"已用训练商品分组校准七项分类器，独立保存 ")+s.headParameters.toLocaleString("en-US")+" 个参数。固定分类器后，核心 LoRA 更新前匹配率 "+pct(c.control.mean)+"，更新后 "+pct(c.after.mean)+"。差值 "+((c.after.mean-c.control.mean)*100).toFixed(2)+" 个百分点。"]:[]),
+    ...(s.contrasts?["","核心 LoRA 梯度更新使用 "+(s.updated??s.train)+" 张图，共 "+s.steps+" 步。"+
+      (s.parent&&s.continuation?"从"+(s.incumbent?"生产":"隔离研究")+"版本 `"+s.parent.slice(0,12)+"` 续训。更新前核对全部训练图。" :"")+
+      (s.checkpointRejected?"断点未通过校验，已隔离并从核实的起点重新计算。":"")+
+      (s.resumedSteps?"从已保存的第 "+s.resumedSteps+" 步继续。":"")+
+      "只在两件商品分组不同且该项标注不同的情况下计算成对差异。"]:[]),
     "", flat.length?"以下项目在本轮测试中只给出一种答案，不能证明能区分不同商品。"+flat.map(k=>dims[Object.keys(fields).indexOf(k)]).join("、")+"。":"逐项检查仍须比较准确率。",
     "", rejected.length?"隔离原因包括"+rejected.join("、")+"。":"初筛通过，生产资格还需老师评审和新数据复验。",
-    "", "| 项目 | 底模 | 多数答案 | 现版或底模 | 错配对照 | 本轮 | 成对差异数 | 常见错判（标注 → 预测） | 下轮训练系数 |",
+    "", "| 项目 | 底模 | 多数答案 | 父代或底模 | 错配对照 | 本轮 | 成对差异数 | 常见错判（标注 → 预测） | 下轮训练系数 |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
     ...Object.keys(fields).map((k,i)=>{
       const top=Object.entries(c.after.mistakes[k]??{}).sort((a,b)=>b[1]-a[1])[0];
@@ -191,6 +195,8 @@ export function writeReport(){
     ...(quality?.archive?["","空闲时复查本地存量图。新增确认 "+quality.archive.approved+" 张，仍有疑点 "+quality.archive.unconfirmed+" 张，待复看 "+quality.archive.waiting+" 张，稍后重试 "+quality.archive.deferred+" 张。没有近期成交证据的图只用于学习结构。"]:[]),
     "", "最近任务为"+(states[pending?.status]??pending?.status??"尚未训练")+"。"+
     (job?"最近调度回执为 "+stamp(job.at)+"，"+(states[job.status]??job.status)+"。":""),
+    ...(pending?.parent&&pending?.plan?["","已锁定训练起点 `"+pending.parent.slice(0,12)+"`，"+(pending.incumbent?"生产版":"隔离研究版")+
+      "。参与梯度更新 "+pending.updated+" 张，训练集检查范围 "+pending.train+" 张。"]:[]),
     "", obs?"最近读图批次为 "+stamp(obs.at)+"，"+obs.shop+" 店，新增权重 "+obs.changed.length+" 份，丢失 "+obs.missing.length+" 份。":"本轮尚无带权重盘点的读图回执。",
     "", "已完成 "+history.length+" 次有参数变化且重载通过的专项训练。最近一次任务盘点"+
       (latest?"新增权重 "+latest.changed.length+" 份，丢失 "+latest.missing.length+" 份。":"尚未写入。"),

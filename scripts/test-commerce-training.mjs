@@ -44,6 +44,12 @@ const steps=Math.ceil(dual.train.length/2);
 const paired={...better,method:dual.method,steps,examples:dual.train.length,loss:Array(steps).fill(1),contrasts:[5,0,0,5,0,0,0]};
 const pairResult=evaluate(dual,paired);
 assert.equal(pairResult.qualified,true);
+const updates=dual.train.slice(0,33).map(r=>r.image);
+const continued={...paired,parent:hash,reference:paired.baseline,updateImages:updates,examples:33,steps:17,loss:Array(17).fill(1)};
+assert.equal(evaluate(dual,continued).qualified,true);
+for(const change of [{parent:null},{examples:35},{steps},{reference:null},{contrasts:Array(7).fill(17)},
+  {updateImages:[...updates.slice(1),updates[1]]},{updateImages:[...updates.slice(1),dual.holdout[0].image]}])
+  assert.throws(()=>evaluate(dual,{...continued,...change}));
 const classified={...dual,readout:readoutVersion};
 const head={version:readoutVersion,sha:hash,scoreHash:hash,rows:dual.train.length,parameters:72,loss:1,
   tuning:Array.from({length:7},()=>({penalty:0.4,offset:1})),predictions:paired.predictions};
@@ -216,7 +222,12 @@ try{
   const dir=path.join(src,"commerce","runs",hash),file=path.join(dir,"adapter.safetensors");
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(file,"saved");
+  const incomplete=path.join(src,"commerce","runs",digest("interrupted"));
+  fs.mkdirSync(incomplete,{recursive:true});
+  fs.writeFileSync(path.join(incomplete,"settings.json"),JSON.stringify({continuation:"verified-v1"}));
+  fs.writeFileSync(path.join(incomplete,"readout.safetensors"),"partial");
   const id=archive(src,dest);
+  assert.ok(!fs.readFileSync(path.join(dest,"manifests",id),"utf8").includes(digest("interrupted")));
   fs.unlinkSync(file);
   assert.equal(repairMissing(src,dest,id),1);
   assert.equal(fs.readFileSync(file,"utf8"),"saved");

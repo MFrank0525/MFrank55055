@@ -13,6 +13,9 @@ import {orderedReports} from "./shop-study-learn.mjs";
 import {reviewDeployment} from "./commerce-deployment.mjs";
 import {liveUse} from "./commerce-clearance.mjs";
 import {trusted} from "./commerce-self-check.mjs";
+import {chooseStart,auditOrigin} from "./commerce-ancestry.mjs";
+import {freezeBatch,readBatch,retryBatch} from "./commerce-batch.mjs";
+import {verifyLineage} from "./commerce-lineage.mjs";
 import {trainingFocus} from "./commerce-classes.mjs";
 import {workEvidence} from "./commerce-progress.mjs";
 import {planPractice} from "./commerce-practice.mjs";
@@ -106,6 +109,15 @@ export function verifyReplay(data,folder){
     throw Error("unverified cold reload");
   if(data.readout&&(!valid(r.head?.sha)||sum(path.join(folder,"readout.safetensors"))!==r.head.sha||
      v.head!==r.head.sha||v.logitDelta!==r.logitDelta))throw Error("Unverified product readout");
+  const settings=read(path.join(folder,"settings.json"));
+  if(settings.continuation){
+    if(r.continuation!==settings.continuation||r.parent!==settings.parent||
+      (settings.parentHead&&(settings.parentHead!==r.head?.sha||r.head.inherited!==settings.parent||
+        JSON.stringify(r.head.predictions)!==JSON.stringify(r.reference)))||
+      (settings.parent&&(r.initial!==settings.parentFinal||v.parentFinal!==r.initial||
+        !Array.isArray(r.reference)||v.referenceHash!==digest(JSON.stringify(r.reference)))))
+      throw Error("Unverified reference replay");
+  }
   const measured=checkTensors(folder,r);
   if(data.review&&(!measured.recalculated||v.initial!==r.initial||v.changed!==r.changed||
     !Number.isFinite(v.effective)||Math.abs(v.effective-r.effective)>1e-7))throw Error("Missing independent weight proof");
@@ -129,22 +141,21 @@ export function historyBatches(){
     return read(f);
   });
 }
-export async function trainOne(signal,{offline=false}={}){
-  if(pausedState())return "paused";
+function planBatch(previous,batches,accepted,offline){
   const quality=load("quality-status.json");
   if(!quality||quality.version!==reviewVersion||quality.remaining>0){
     save("training/pending.json",{status:"reviewing",remaining:quality?.remaining});
     return "reviewing";
   }
-  const previous=lastState(),full=dataset();
+  const full=dataset();
   const prior=previous.key?read(path.join(folderFor(previous.key),"dataset.json")):null;
-  const batches=historyBatches();
   const registry=partitionHistory(batches);
   const normal=planTraining(full,prior,registry);
   const standard=needsTraining(normal,previous,prior?.train);
-  // A sufficiently large improvement in recent sales evidence deserves a fresh
-  // run even if the number of available images has barely changed.
-  const why=standard==="waiting-new-samples"&&workEvidence(normal,batches).commercial>=3?"ready":standard;
+  const eligible=standard==="waiting-new-samples"?workEvidence(normal,batches):null;
+  // Only reconsider a smaller batch if the actual selected pool contains new
+  // material. Neither a different ancestor nor a different clock is evidence.
+  const why=eligible?.reason==="new-evidence"?"ready":standard;
   const lesson=correctionPlan(batches,full.train.filter(r=>!registry.conflicts("train",r)));
   const exercise=planPractice({data:normal,full,registry,batches,prior,previous,reason:why,offline,lesson,
     reviewing:!!(quality.archive?.waiting||quality.second?.waiting)});
@@ -159,24 +170,59 @@ export async function trainOne(signal,{offline=false}={}){
     return "insufficient-change";
   }
   if(previous.failedKey===data.key&&previous.retryAt>Date.now())return "backoff";
-  const folder=folderFor(data.key);
-  fs.mkdirSync(folder,{recursive:true,mode:0o700});
   const at=Date.now();
-  const accepted=trusted(load("training/self-check.json"),previous)?liveUse():null;
-  const parent=accepted?.key??null;
-  const origin=parent?read(path.join(folderFor(parent),"dataset.json")):null;
   const focus=previous.nextFocus??Object.keys(fields).map(()=>1);
   const history=pastQuestions(batches);
-  const settings={parent,focus,...(history.products.length?{priorProducts:history.products}:{})};
-  if(hasRecall(data.readout))settings.recall=trainingRecall(data,history);
+  const recall=hasRecall(data.readout)?trainingRecall(data,history):undefined;
+  const start=chooseStart(data,batches,accepted,recall);
+  const settings={...start,focus,...(history.products.length?{priorProducts:history.products}:{})};
+  if(recall)settings.recall=recall;
   if(prior?.readout===data.readout&&previous.diagnostics?.trainAnswers?.length){
     settings.classSource=prior.key;
     settings.classFocus=trainingFocus(prior.train,previous.diagnostics.trainAnswers,fields);
   }
-  save("training/pending.json",{...brief(data),status:"training",at,evidence});
-  const {writeReport}=await import("./commerce-report.mjs");
-  writeReport();
+  const {plan}=freezeBatch(data,settings,previous.key,evidence,at);
+  return {data,settings,evidence,at,plan};
+}
+
+export async function trainOne(signal,{offline=false}={}){
+  if(pausedState())return "paused";
+  const previous=lastState(),pending=load("training/pending.json");
+  // Recover an interruption between immutable history and the state pointer.
+  if(retryBatch()){
+    if(!valid(pending.key))throw Error("Invalid continuation key");
+    const done=load("training/history/"+pending.key+".json");
+    if(done){
+      if(done.key!==pending.key||previous.key!==done.key&&previous.key!==pending.plan.previous)
+        throw Error("Conflicting committed batch");
+      const {data,settings}=readBatch(pending.plan.previous);
+      const folder=folderFor(done.key);
+      const {r}=verifyReplay(data,folder);
+      auditOrigin(done,data,settings,r);
+      if(previous.key!==done.key)save(statePath,done);
+      save("training/pending.json",{...brief(data),status:done.status});
+      return done.status;
+    }
+    if(previous.failedKey===pending.key&&previous.retryAt>Date.now())return "backoff";
+  }
+  if(previous.key&&!trusted(load("training/self-check.json"),previous))return "unverified";
+  const batches=historyBatches();
+  if(batches.at(-1)?.key!==previous.key)throw Error("Unverified training history");
+  const accepted=liveUse()??null;
+  const batch=retryBatch()?readBatch(previous.key):planBatch(previous,batches,accepted,offline);
+  if(typeof batch==="string")return batch;
+  const {data,settings,evidence,at,plan}=batch;
+  const {parent,incumbent,continuation,parentFinal,parentAdapter,parentFields,parentTeacher,focus}=settings;
+  const origin=parent?batches.find(b=>b.key===parent):null;
+  if(parent&&!origin)throw Error("Missing training parent");
+  const history=pastQuestions(batches),folder=folderFor(data.key);
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  const started={...brief(data),at,evidence,plan,parent,incumbent,updated:settings.updateImages?.length??data.train.length};
+  save("training/pending.json",{...started,status:"training"});
   try{
+    const {writeReport}=await import("./commerce-report.mjs");
+    writeReport();
+    signal.throwIfAborted();
     for(const [name,content] of [["dataset",data],["settings",settings]]){
       const f=path.join(folder,name+".json");
       if(fs.existsSync(f)&&JSON.stringify(read(f))!==JSON.stringify(content))throw Error("changed training snapshot");
@@ -187,15 +233,25 @@ export async function trainOne(signal,{offline=false}={}){
     if(report.parent!==parent||report.adapter===previous.adapter)throw Error("invalid predecessor or repeated weights");
     await runPython("replay",folder,signal);
     const {r,checks}=verifyReplay(data,folder);
-    const deployment=reviewDeployment(accepted,{key:data.key,adapter:r.adapter,checks},origin,data,r);
-    const result={...brief(data),at,finished:Date.now(),base,schema,evidence,adapter:r.adapter,initial:r.initial,final:r.final,
+    const seed=parent?load("training/history/"+parent+".json"):null;
+    verifyLineage(data,settings,r,seed,origin);
+    const current=accepted?.key===incumbent?accepted:null;
+    const deployment=reviewDeployment(current,{key:data.key,adapter:r.adapter,checks},origin,data,r,at);
+    const evaluation=path.join(folder,"evaluation.json");
+    const finished=fs.existsSync(evaluation)?read(evaluation).finished:Date.now();
+    const result={...brief(data),at,finished,base,schema,evidence,adapter:r.adapter,initial:r.initial,final:r.final,
+      continuation,incumbent,parentFinal,parentAdapter,parentFields,parentTeacher,parentHead:settings.parentHead,plan,updated:r.examples,
+      resumedSteps:r.resumedSteps??0,checkpointRejected:r.checkpointRejected===true,
       total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
       head:r.head?.sha,headParameters:r.head?.parameters,steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
       parent,focus,diagnostics:r.diagnostics,correction:correctionScore(data,r.diagnostics?.trainAnswers),
       priorCorrections:scorePast(history,settings,r.priorAnswers),
       status:checks.qualified?"qualified":"quarantined",active:deployment.key,deployment,
       nextFocus:r.trainError.map((v,i)=>1+Math.min(0.5,v/2+(r.diagnostics?.flat[i]?0.1:0)))};
-    atomicWriteJson(path.join(folder,"evaluation.json"),result);
+    auditOrigin(result,data,settings,r);
+    if(fs.existsSync(evaluation)&&JSON.stringify(read(evaluation))!==JSON.stringify(result))
+      throw Error("Changed completed evaluation");
+    if(!fs.existsSync(evaluation))atomicWriteJson(evaluation,result);
     signal.throwIfAborted();
     const manifest=protect(signal);
     save("training/history/"+data.key+".json",{...result,manifest});
@@ -205,7 +261,7 @@ export async function trainOne(signal,{offline=false}={}){
   }catch(error){
     const interrupted=signal.aborted||pausedState();
     const attempts=previous.failedKey===data.key?(previous.attempts??0)+1:1;
-    const info={...brief(data),status:interrupted?"yielded":"failed",at,message:String(error).slice(0,160)};
+    const info={...started,status:interrupted?"yielded":"failed",message:String(error).slice(0,160)};
     save("training/pending.json",info);
     if(!interrupted)save(statePath,{...previous,failedKey:data.key,attempts,retryAt:Date.now()+Math.min(3600000,60000*2**attempts)});
     return info.status;

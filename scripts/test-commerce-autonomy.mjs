@@ -10,7 +10,8 @@ import {checkDue,verifyLocal,trusted} from "./commerce-self-check.mjs";
 import {makeSet} from "./commerce-training-rules.mjs";
 import {planTraining,partitionHistory} from "./commerce-curriculum.mjs";
 import {planPractice,verifyPractice,reviewMistakes} from "./commerce-practice.mjs";
-import {due} from "./commerce-scheduler.mjs";
+import {due,resumeDue} from "./commerce-scheduler.mjs";
+import {resumeFirst,teacherGap} from "./scene-worker.mjs";
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),"local-autonomy-"));
 try{
  assert.equal(eligiblePower(dir,"darwin",1),false);
@@ -33,6 +34,57 @@ try{
    assert.equal(eligiblePower(dir,"darwin",1),false);
    fs.unlinkSync(path.join(dir,flag));
  }
+ // An interrupted batch owns its original inputs. Never start a second one
+ // just because an observation arrived while production was active.
+ const key=digest("interrupted"),pending={status:"training",key},state={key:digest("previous")};
+ const files={"training/pending.json":pending,"training/state.json":state};
+ const get=name=>files[name],dueNow=()=>resumeDue(get,500);
+ assert.ok(dueNow());
+ pending.status="yielded";
+ assert.ok(dueNow());
+ for(const status of ["failed","reviewing","qualified","quarantined"]){
+   pending.status=status;
+   assert.equal(dueNow(),false);
+ }
+ pending.status="yielded";
+ pending.key="../bad";
+ assert.equal(dueNow(),false);
+ pending.key=state.key;
+ assert.equal(dueNow(),false);
+ pending.key=key;
+ files["training/history/"+key+".json"]={key};
+ assert.equal(dueNow(),false);
+ delete files["training/history/"+key+".json"];
+ state.failedKey=key;
+ state.retryAt=501;
+ assert.equal(dueNow(),false);
+ state.failedKey=state.key;
+ assert.ok(dueNow());
+ const calls=[],jobs=[];
+ const service={resumeDue:dueNow,webJobs:()=>jobs,specialistTick:async options=>{
+   assert.deepEqual(options,{resumeOnly:true,study:"resume"});
+   calls.push("resume");
+   return "quarantined";
+ }};
+ for(const phase of ["waiting","held"]){
+   jobs.splice(0,jobs.length,{phase});
+   assert.equal(await resumeFirst(dir,service),false);
+ }
+ jobs.splice(0,jobs.length,{phase:"ready"});
+ assert.equal(await resumeFirst(dir,service),true);
+ assert.deepEqual(calls,["resume"]);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"service-specialist.json"))).status,"quarantined");
+ pending.status="quarantined";
+ assert.equal(await resumeFirst(dir,service),false);
+ const work={review:async()=>{calls.push("review");return "reviewed"},short:async()=>calls.push("short"),
+   defer:async()=>false};
+ await teacherGap(dir,work);
+ assert.deepEqual(calls,["resume","review"]);
+ work.review=async()=>"empty";
+ await teacherGap(dir,work);
+ work.defer=async()=>true;
+ await teacherGap(dir,work);
+ assert.deepEqual(calls,["resume","review","short"]);
 }finally{fs.rmSync(dir,{recursive:true,force:true})}
 const key=digest("checkpoint"),now=Date.now();
 const latest={key,adapter:digest("adapter"),base:digest("base"),active:null,final:digest("final"),manifest:digest("receipt"),checked:23};

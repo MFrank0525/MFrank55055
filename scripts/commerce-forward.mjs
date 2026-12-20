@@ -3,6 +3,7 @@ import path from "node:path";
 import {digest,library} from "../dist/src/autolist/scene-learning.js";
 import {load,save,active,background,busy,root} from "./shop-study-collect.mjs";
 import {historyBatches,dataset,runPython,store} from "./commerce-training.mjs";
+import {productionOrigin} from "./commerce-lineage.mjs";
 import {fullReadout} from "./commerce-training-rules.mjs";
 import {trusted} from "./commerce-self-check.mjs";
 import {retainedCourse as course,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
@@ -49,7 +50,7 @@ const local={
   enroll(key,teacher,seen,parent){
     const {run,data,exam}=course(key);
     verifyReceipt(exam,teacher);
-    if(run.parent!==(parent?.key??null))return;
+    if(productionOrigin(run)!==(parent?.key??null))return;
     return startTrial(run,teacher,data,seen,Date.now(),parent);
   },
   infer:inferTrial
@@ -94,7 +95,7 @@ export async function progress(signal,io=local){
   const current=io.read(clearance);
   if(current?.key&&!currentUse(current,io.now()))withdraw(io,current,"expired");
   let live=io.live();
-  if(live&&state.parent===live.key&&state.deployment?.reason==="regression"){
+  if(live&&productionOrigin(state)===live.key&&state.deployment?.reason==="regression"){
     withdraw(io,live,"regression");
     live=undefined;
   }

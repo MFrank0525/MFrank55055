@@ -10,7 +10,7 @@ const hash=x=>digest(JSON.stringify(x));
 const key=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 export const proofPath=id=>"training/forward/proofs/"+id+".json";
 
-// Both the parent for training and the producer of offline votes use this same authority.
+// Only this authority can identify a production incumbent or issue offline votes.
 export function liveUse(now=Date.now(),read=load,fetchCourse=course){
   const use=read("training/clearance.json");
   if(!currentUse(use,now)||use.policy!==modelPolicy||![use.key,use.adapter,use.proof,use.teacher].every(key))return;

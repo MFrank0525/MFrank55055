@@ -9,6 +9,8 @@ import {recordSceneImages} from "../dist/src/autolist/scene-feedback-action.js";
 import {LOCAL_QWEN_VISION_MODEL as model,MAIN_IMAGE_SCENE_ADHERENCE_GATE_VERSION as gateVersion} from "../dist/src/autolist/main-image-scene-adherence-rules.js";
 import {criteria} from "../dist/src/autolist/scene-selection-rules.js";
 import * as train from "./scene-auto-train.mjs";
+import {readRelease,reviewStamp,suiteId} from "../dist/src/autolist/scene-release.js";
+import {base} from "./commerce-training-rules.mjs";
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"lesson-test-"));
 import {LOCAL_QWEN_SCENE_PLANNER_VERSION as version} from "../dist/src/autolist/qwen-scene-planner.js";
 const task="日常生活中需要防晒";
@@ -116,6 +118,66 @@ try{
   const state=JSON.parse(fs.readFileSync(stateFile,"utf8"));
   assert.ok(state.reassessed&&state.strictEvaluated);
   assert.equal(await train.autoTrain(mixed),"empty");
+  // Only an active, tested scene adapter may seed another strict batch.
+  const parent=digest("active"),final=digest("trained"),old=train.sceneScope(good);
+  const manifest={...mock(good),adapter:parent,initial:digest("start"),final,changed:1,delta:1,effective:1,
+    base,rank:8,scale:8,layers:[35,39],targets:["q_proj","v_proj","o_proj"],
+    scene:{scope:old.scope,parent:null}};
+  const dest=path.join(root,"adapters",parent);
+  fs.mkdirSync(dest,{recursive:true});
+  fs.writeFileSync(path.join(dest,"adapter.safetensors"),"active");
+  const saveParent=()=>fs.writeFileSync(path.join(dest,"manifest.json"),JSON.stringify(manifest));
+  saveParent();
+  const release=readRelease(full),saveRelease=()=>fs.writeFileSync(path.join(full,"release.json"),JSON.stringify(release));
+  release.reviewedStamp=reviewStamp(full);
+  release.active=parent;
+  release.examined.push(parent);
+  for(const p of some.slice(4,6))add(full,p,()=>true);
+  const next=imageDataset(full,version);
+  next.health[parent]={products:3,total:12,pass:12,wins:2,losses:0,rejected:false};
+  saveRelease();
+  assert.equal(train.sceneParent(full,next),null);
+  const score={valid:19,qualified:18,focus:180,total:1750,sets:1,byProduct:[4,4,5,5]};
+  const exam={suite:suiteId,key:parent,passed:true,scores:{candidate:score,base:{...score,total:1700}}};
+  const examPath=path.join(full,"exams",suiteId,parent+"-"+digest(JSON.stringify(exam))+".json");
+  fs.mkdirSync(path.dirname(examPath),{recursive:true});
+  fs.writeFileSync(examPath,JSON.stringify(exam));
+  release.events.push({key:parent,decision:"trial",report:examPath},{key:parent,decision:"promote"});
+  saveRelease();
+  const inherited=train.sceneParent(full,next);
+  assert.deepEqual(inherited,{adapter:parent,final});
+  assert.equal(train.sceneParent(full,{...next,ready:false}),null);
+  assert.equal(train.sceneParent(full,{...next,health:{}}),null);
+  release.blocked.push(parent);saveRelease();
+  assert.equal(train.sceneParent(full,next),null);
+  release.blocked=[];saveRelease();
+  manifest.scene.scope=digest("wrong-version");saveParent();
+  assert.equal(train.sceneParent(full,next),null);
+  manifest.scene.scope=old.scope;saveParent();
+  for(const [field,value] of [["base",digest("other")],["rank",16],["schema","other-task"]]){
+    const previous=manifest[field];
+    manifest[field]=value;saveParent();
+    assert.equal(train.sceneParent(full,next),null);
+    manifest[field]=previous;saveParent();
+  }
+  const extended=mock(next);
+  extended.scene={scope:train.sceneScope(next).scope,parent:inherited};
+  extended.control={loss:1.5,scenes:extended.predictions,needs:extended.needs.predictions};
+  assert.throws(()=>train.assessTraining(full,next,extended),/parent/);
+  extended.initial=final;
+  assert.equal(train.assessTraining(full,next,extended).status,"candidate");
+  extended.control.loss=0.9;
+  assert.equal(train.assessTraining(full,next,extended).status,"quarantined");
+  const nextFile=path.join(next.dataset,"manifest.json"),m=JSON.parse(fs.readFileSync(nextFile));
+  const oldImage=JSON.parse(fs.readFileSync(path.join(good.dataset,"manifest.json"))).sources[0].raw[0];
+  m.sources.find(r=>r.raw[0]===oldImage).raw[0]=digest("replacement");
+  m.sources.at(-1).raw[0]=oldImage;
+  fs.writeFileSync(nextFile,JSON.stringify(m));
+  assert.equal(train.sceneParent(full,next),null);
+  // Relabeling an old raw image as holdout must never inherit its training evidence.
+  m.sources.at(-1).raw[0]=m.sources[0].raw[0];
+  fs.writeFileSync(nextFile,JSON.stringify(m));
+  assert.throws(()=>train.sceneScope(next),/overlap/);
   report.needs.predictions=["{}"];
   assert.equal(train.assessTraining(full,good,report).status,"quarantined");
   report.needs.probe[0]="bad";

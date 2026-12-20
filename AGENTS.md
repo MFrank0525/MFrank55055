@@ -12,6 +12,8 @@
 - 上架全程优先。生产中只做原有业务和质量检查，顺带保存案例、成图反馈和待复核问题。学习记录失败不能阻塞上架，也不能触发付费重试。
 - 上架开始或恢复时，后台采集、老师问答、复核、训练和备份让出资源，保留进度。空闲时由本地服务自动续学。没有合格新证据时不重复训练，不把运行时长、检查次数或参数变化当成能力提升。未通过独立验收的版本不得影响生产。
 
+- 主图专项训练和场景生成训练分别保留父代来源。专项研究版可通过本地初筛、备份重放和教师一致性核对后在隔离环境续训。父代最终参数、分类器与新一轮起点必须一致。生产启动后让出资源，恢复时核对原批次和优化器断点。研究资格不授予生产权限，实际采用仍需原有独立验收。
+
 # Repository Delivery Rules
 
 - After every project update, run the verification required by the auto-listing project rules, commit the verified source changes, and push the commit to the current GitHub main branch before reporting delivery complete.

@@ -76,6 +76,25 @@ export async function pendingNotice(dir,send=async()=> (await import("./shop-stu
   return runStage(dir,"alert",send);
 }
 
+// Resume the frozen batch before any new shop reads or teacher submissions.
+// An already dispatched ticket keeps priority to avoid expiring its reply.
+export async function resumeFirst(service,io){
+  const {resumeDue,specialistTick}=io??await import("./commerce-scheduler.mjs");
+  if(!resumeDue())return false;
+  const {webJobs}=io??await import("./scene-web.mjs");
+  if(webJobs(library).some(j=>j.phase==="waiting"||j.phase==="held"))return false;
+  await runStage(service,"specialist",()=>specialistTick({resumeOnly:true,study:"resume"}));
+  return true;
+}
+
+// Use a single local production review while awaiting a teacher. Only if
+// none is pending can the existing short study pass use the same time slot.
+export async function teacherGap(service,{review,short,defer}){
+  if(await defer())return;
+  const result=await runStage(service,"review",review);
+  if(result==="empty"&&!await defer())await runStage(service,"study",short);
+}
+
 export async function scheduledPass(service){
   // Relay a pending hold even if the browser or local model modules fail to initialize.
   await pendingNotice(service);
@@ -84,6 +103,10 @@ export async function scheduledPass(service){
   if(await defer(true))return "deferred";
   const {active,background}=await import("./shop-study-collect.mjs");
   if(active())return;
+  let resumed=false;
+  try{resumed=await resumeFirst(service)}
+  catch{console.warn("Interrupted specialist check deferred.")}
+  if(await defer()||active())return "deferred";
   // Isolate Chrome failures and missing browser dependencies from local learning.
   try {
     const {webTick,webJobs,settleReply}=await import("./scene-web.mjs");
@@ -91,6 +114,9 @@ export async function scheduledPass(service){
     const {teacherNotice}=await import("./shop-study-alert.mjs");
     const teacher=await runStage(service,"teacher",async()=>background(async signal=>{
       if(!fs.existsSync(path.join(library,"web-teacher/pause"))){
+        try{await (await import("../dist/src/autolist/scene-capture-action.js")).recoverCaptureQuestion(library,signal)}
+        catch{console.warn("Local scene question recovery deferred.")}
+        signal.throwIfAborted();
         try{(await import("./commerce-teacher.mjs")).prepareTeacher()}
         catch{console.warn("Local teacher evidence deferred.")}
         try{(await import("./commerce-scene-review.mjs")).prepareSceneReview(webJobs(library))}
@@ -117,9 +143,12 @@ export async function scheduledPass(service){
       return status;
     },120000));
     if(await defer())return "deferred";
-    // Keep the response window short. Only a small, serial cover batch fits between two web reads.
-    if(nextReview||["restored","waiting","settling"].includes(teacher)){
-      await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick({short:true}));
+    // Never start a long training job in the middle of a dispatched question.
+    if(nextReview||["restored","waiting","settling"].includes(teacher)||
+        teacher==="backoff"&&webJobs(library).some(j=>j.phase==="waiting")){
+      await teacherGap(service,{defer,
+        review:()=>fs.existsSync(path.join(library,"pause-experience"))?"empty":background(()=>evolveOne(library,120000)),
+        short:async()=> (await import("./shop-study-worker.mjs")).studyTick({short:true})});
       if(!await defer())(await import("./commerce-report.mjs")).writeReport();
       return;
     }
@@ -148,7 +177,7 @@ export async function scheduledPass(service){
   const offline=["complete","hold","backoff","login required","retry","waiting-compass"].includes(study);
   if(offline)await runStage(service,"local",async()=> (await import("./shop-study-worker.mjs")).reviewIdle());
   if(await defer())return "deferred";
-  await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick({offline,study}));
+  if(!resumed)await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick({offline,study}));
 }
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){

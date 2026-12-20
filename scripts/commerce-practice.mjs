@@ -39,7 +39,7 @@ export function verifyPractice(data,prior,answers,spent=new Set()){
   if(data.practice.fields!==n||!n&&!data.practice.unseen&&!data.teacher?.fields)throw Error("Empty practice");
 }
 
-// A candidate only inherits verified active weights. A rejected model can identify difficult
+// Training ancestry is checked separately. A rejected model can identify difficult
 // examples, but its answers are never used as targets. Each training error gets one extra pass.
 export function planPractice({data,full,registry,batches,prior,previous,reason,offline,reviewing,lesson}){
   const normal=reason==="ready";

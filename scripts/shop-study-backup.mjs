@@ -30,6 +30,11 @@ export function archive(src,dest,signal){
     const f=path.join(src,rel);
     if(!fs.existsSync(f)||/secret|cookie|credential|token|profile|\.tmp$/i.test(rel))return;
     const stat=fs.lstatSync(f);
+    // An interrupted job may contain a temporary classifier but no verified
+    // update. Its mirrored training plan survives independently of this archive.
+    if(stat.isDirectory()&&/^commerce\/runs\/[a-f0-9]{64}$/.test(rel)&&
+       !fs.existsSync(path.join(f,"evaluation.json"))&&fs.existsSync(path.join(f,"settings.json"))&&
+       JSON.parse(fs.readFileSync(path.join(f,"settings.json"),"utf8")).continuation)return;
     if(stat.isDirectory())for(const n of fs.readdirSync(f).sort())visit(path.join(rel,n));
     if(stat.isFile()&&/\.(jsonl?|safetensors)$/.test(rel))
       records.push([rel,save(path.join(dest,"objects"),fs.readFileSync(f))]);

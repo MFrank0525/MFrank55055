@@ -18,8 +18,9 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten
 import commerce_readout as readout
+import commerce_continuation as progress
 from weight_audit import snapshot, fingerprint, measure
-from commerce_objective import anchor_loss, prompt_ids, balance, diagnostics, product_pairs, contrast_mask, ranking_loss, panel
+from commerce_objective import anchor_loss, prompt_ids, balance, diagnostics, contrast_mask, ranking_loss, panel
 
 core = runpy.run_path(str(Path(__file__).with_name("scene-lora.py")))
 ROOT = core["ROOT"] / "commerce"
@@ -210,27 +211,40 @@ def choices(model, task, products):
     return answers
 
 
+def load_parent(folder, model, task, data, settings):
+    parent = settings.get("parent")
+    if not parent:
+        progress.bind_parent(settings, None)
+        return None
+    if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)) or parent == data["key"]:
+        raise ValueError("Invalid parent")
+    prior = folder.parent / parent
+    loaded = load(model, prior)
+    progress.bind_parent(settings, loaded)
+    if sha(prior / "dataset.json") != loaded["dataset"]:
+        raise ValueError("Invalid reference dataset")
+    prev = read(prior / "dataset.json")
+    if settings.get("continuation") == progress.VERSION:
+        if (sha(prior / "settings.json") != loaded["settings"] or prev["key"] != parent or
+                any(prev.get(k) != data.get(k) for k in ("base", "schema", "fields", "review", "method",
+                                                         "readout", "objective", "fold"))):
+            raise ValueError("Incompatible parent dataset")
+    if "parentHead" in settings and settings["parentHead"] != loaded.get("head", {}).get("sha"):
+        raise ValueError("Invalid parent readout")
+    prior_task = Task(task.tok, prev["fields"], prev.get("method"), prev.get("readout"))
+    open_head(prior, prior_task, prev, loaded)
+    return prior_task.grade(model, data["holdout"])[0].argmax(-1).tolist()
+
+
 def train(folder, model, task, data):
     valid = data["holdout"]
     baseline, before = task.grade(model, valid)
     print("holdout before", before, flush=True)
     core["attach"](model)
     settings = read(folder / "settings.json")
-    reference = None
-    initial_scores = baseline
     parent = settings.get("parent")
-    if parent:
-        if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)):
-            raise ValueError("Invalid parent")
-        prior = ROOT / "runs" / parent
-        loaded = load(model, prior)
-        if sha(prior / "dataset.json") != loaded["dataset"]:
-            raise ValueError("Invalid reference dataset")
-        prev = read(prior / "dataset.json")
-        prior_task = Task(task.tok, prev["fields"], prev.get("method"), prev.get("readout"))
-        initial_scores = task.grade(model, valid)[0]
-        open_head(prior, prior_task, prev, loaded)
-        reference = prior_task.grade(model, valid)[0].argmax(-1).tolist()
+    reference = load_parent(folder, model, task, data, settings)
+    initial_scores = task.grade(model, valid)[0] if parent and not data.get("readout") else baseline
     initial = snapshot(model)
     starting = folder / "initial.safetensors"
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -265,18 +279,39 @@ def train(folder, model, task, data):
     head, anchors = None, None
     if data.get("readout"):
         recall = [] if data["readout"] == "product-readout-v1" else settings["recall"]
-        head, frozen = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
-        if anchored:
-            anchors = mx.stack([readout.logits(mx, task.head, mx.array(x)) + task.mask for x in frozen])
-            mx.eval(anchors)
-            if not np.isfinite(np.asarray(anchors)).all():
-                raise ValueError("Invalid frozen scores")
-        del frozen
+        if "parentHead" in settings:
+            if not parent or not anchored or settings.get("continuation") != progress.VERSION:
+                raise ValueError("Unverified inherited readout")
+            source = folder.parent / parent
+            source_report = read(source / "report.json")
+            open_head(source, task, data, source_report)
+            original = source_report["head"]
+            head = {k: original[k] for k in ("version", "sha", "parameters", "tuning", "rows", "recall")}
+            head["inherited"] = parent
+            # Byte-for-byte copy. Never share a writable file with the parent.
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                file = Path(tmp) / "readout.safetensors"
+                file.write_bytes((source / file.name).read_bytes())
+                if sha(file) != settings["parentHead"]:
+                    raise ValueError("Readout copy changed")
+                os.replace(file, folder / file.name)
+            anchors = mx.array(task.grade(model, rows)[0])
+        else:
+            head, frozen = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
+            if anchored:
+                anchors = mx.stack([readout.logits(mx, task.head, mx.array(x)) + task.mask for x in frozen])
+                mx.eval(anchors)
+            del frozen
+        if anchored and not np.isfinite(np.asarray(anchors)).all():
+            raise ValueError("Invalid frozen scores")
         # Hold the head fixed across the two evaluations. Only core LoRA tensors change.
         initial_scores, head["loss"] = task.grade(model, valid)
         head["predictions"] = initial_scores.argmax(-1).tolist()
         head["scoreHash"] = hashlib.sha256(initial_scores.tobytes()).hexdigest()
-        print("trained product readout", head["parameters"], flush=True)
+        if head.get("inherited") and head["predictions"] != reference:
+            raise ValueError("Inherited predictions changed before training")
+        print("inherited product readout" if head.get("inherited") else "trained product readout",
+              head["parameters"], flush=True)
     # The head and its comparison stay fixed. Correct training-class errors
     # only in the adapter loss, with no compounding of per-example bonuses.
     if "classFocus" in settings:
@@ -285,27 +320,48 @@ def train(folder, model, task, data):
         return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]),
                 anchors[i] if anchored else mx.array(0.0))
     model.train()
-    history = []
-    batches = list(product_pairs(rows)) if task.paired else [(i, None) for i in range(len(rows))]
+    history, checkpoint = [], None
+    batches = progress.update_batches(data["train"], rows, settings, task.paired)
+    runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
+    runtime["python"] = ".".join(map(str, sys.version_info[:3]))
+    if settings.get("continuation") == progress.VERSION:
+        optimizer.init(model.trainable_parameters())
+        sources = [sha(Path(__file__).with_name(name)) for name in
+                   ("commerce-lora.py", "commerce_objective.py", "commerce_readout.py", "commerce_continuation.py")]
+        signature = dict(binding=BINDING, runtime=runtime, batches=batches, initial=fingerprint(initial),
+                         sources=sources, strengths=strengths,
+                         dataset=sha(folder / "dataset.json"), settings=sha(folder / "settings.json"),
+                         head=progress.seal("", task.head or {}), anchors=progress.seal("", {"anchors": anchors})
+                         if anchored else None, optimizer=[optimizer.betas, optimizer.eps, optimizer.bias_correction])
+        checkpoint = progress.Checkpoint(folder.parent.parent / "continuation" / (folder.name + ".safetensors"),
+                                         signature, len(batches))
+        history = checkpoint.resume(model, optimizer)
+    resumed = len(history)
     coverage = [0] * len(NAMES)
     seen = []
     for i, (left, right) in enumerate(batches):
         seen.append(left)
-        if right is None:
-            value, grads = step(model, *features(left))
-        else:
+        if right is not None:
             seen.append(right)
             mask = contrast_mask(rows[left], rows[right])
             coverage = [a + b for a, b in zip(coverage, mask)]
+        if i < resumed:
+            continue
+        if right is None:
+            value, grads = step(model, *features(left))
+        else:
             value, grads = pair_step(model, features(left), features(right), mx.array(mask, dtype=mx.float32))
         optimizer.update(model, grads)
         mx.eval(model.trainable_parameters(), optimizer.state, value)
         history.append(value.item())
         if not math.isfinite(history[-1]):
             raise ValueError("Non-finite training")
+        if checkpoint and (len(history) % progress.INTERVAL == 0 or len(history) == len(batches)):
+            checkpoint.save(model, optimizer, history)
         if i % 10 == 0:
             print("step", i+1, "of", len(batches), flush=True)
-    if sorted(seen) != list(range(len(rows))):
+    expected = settings.get("updateImages", [r["image"] for r in rows])
+    if sorted(rows[i]["image"] for i in seen) != sorted(expected):
         raise ValueError("Incomplete training pass")
     proof = measure(initial, snapshot(model), core["SCALE"])
     z, after = task.grade(model, valid)
@@ -321,8 +377,6 @@ def train(folder, model, task, data):
     checks = diagnostics(diagnostic, predicted)
     checks["panel"] = "coverage-v4" if anchored else ("ballot-v3" if head else "named-v2")
     checks["trainAnswers"] = [dict(image=row["image"], prediction=guess) for row, guess in zip(diagnostic, predicted)]
-    runtime = {dep: version(dep) for dep in ("mlx", "mlx-lm", "numpy", "transformers")}
-    runtime["python"] = ".".join(map(str, sys.version_info[:3]))
     report = dict(**BINDING, **proof, runtime=runtime, method=data.get("method"), diagnostics=checks, key=data["key"], adapter=sha(weight), parent=parent,
                   initialFile=sha(starting), dataset=sha(folder / "dataset.json"), settings=sha(folder / "settings.json"),
                   before=before, after=after, steps=len(history), examples=len(seen), contrasts=coverage, loss=history,
@@ -341,14 +395,32 @@ def train(folder, model, task, data):
         report["head"] = head
     if settings.get("priorProducts"):
         report["priorAnswers"] = choices(model, task, settings["priorProducts"])
+    if checkpoint:
+        report.update(continuation=progress.VERSION, resumedSteps=resumed, checkpointRejected=checkpoint.rejected)
+        if "updateImages" in settings:
+            report["updateImages"] = settings["updateImages"]
     write(folder / "report.json", report)
+    if checkpoint:
+        checkpoint.file.unlink(missing_ok=True)
     print("holdout after", after, "changed", proof["changed"], flush=True)
 
 
 def replay(folder, model, task, data):
     core["attach"](model)
     init = read(folder / "report.json")
-    if init.get("parent"):
+    settings = read(folder / "settings.json")
+    continued = settings.get("continuation") == progress.VERSION
+    if continued:
+        if (init.get("continuation") != progress.VERSION or init.get("parent") != settings.get("parent") or
+                init.get("updateImages") != settings.get("updateImages")):
+            raise ValueError("Changed continuation inputs")
+        reference = load_parent(folder, model, task, data, settings)
+        if "parentHead" in settings and (init["head"].get("inherited") != init["parent"] or
+                init["head"]["sha"] != settings["parentHead"] or init["head"]["predictions"] != reference):
+            raise ValueError("Unverified inherited classifier")
+        if reference != init["reference"]:
+            raise ValueError("Parent prediction mismatch")
+    elif init.get("parent"):
         parent = init["parent"]
         if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)):
             raise ValueError("Invalid parent")
@@ -366,6 +438,17 @@ def replay(folder, model, task, data):
     if data.get("objective"):
         rows = list(data["train"])
         random.Random(42).shuffle(rows)
+        if continued:
+            batches = progress.update_batches(data["train"], rows, settings, task.paired)
+            coverage = [0] * len(NAMES)
+            for left, right in batches:
+                if right is not None:
+                    coverage = [a+b for a, b in zip(coverage, contrast_mask(rows[left], rows[right]))]
+            if (init["steps"] != len(batches) or init["contrasts"] != coverage or
+                    init["examples"] != len(settings.get("updateImages", rows)) or
+                    not 0 <= init["resumedSteps"] <= len(batches) or
+                    init["resumedSteps"] != len(batches) and init["resumedSteps"] % progress.INTERVAL):
+                raise ValueError("Incorrect gradient coverage")
         diagnostic = panel(rows, 64)
         if (init.get("objective") != data["objective"] or init.get("anchorCount") != len(rows) or
                 [r["image"] for r in diagnostic] != [r["image"] for r in init["diagnostics"]["trainAnswers"]]):
@@ -393,6 +476,8 @@ def replay(folder, model, task, data):
     proof = dict(base=BASE, key=data["key"], adapter=report["adapter"], final=report["final"],
                  initial=recheck["initial"], changed=recheck["changed"], effective=recheck["effective"],
                  predictions=len(z), after=val, scoreHash=hashlib.sha256(z.tobytes()).hexdigest())
+    if continued and init.get("parent"):
+        proof.update(parentFinal=settings["parentFinal"], referenceHash=hashlib.sha256(progress.encode(reference).encode()).hexdigest())
     if task.head is not None:
         proof["head"] = report["head"]["sha"]
         proof["logitDelta"] = float(np.max(np.abs(z - initial_scores)))

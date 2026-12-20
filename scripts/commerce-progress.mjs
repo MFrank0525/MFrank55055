@@ -133,12 +133,22 @@ export function progressLines(history){
   const same=history.filter(r=>r.initial===run.initial).length;
   const lines=["## 可复核的能力变化","",
     "累计 "+history.length+" 轮，初筛通过 "+history.filter(r=>r.checks.qualified).length+" 轮。"+
-    "其中 "+same+" 轮与本轮初始权重相同。"+(run.parent?"本轮继承已批准权重。":"本轮从冻结底模重新训练，没有继承未获准的权重。"),"",
+    "其中 "+history.filter(x=>x.parent).length+" 轮继承了已有权重，"+same+" 轮与本轮初始权重相同。"+
+    (run.parent?(run.continuation&&!run.incumbent?"本轮从隔离研究版本续训，不获得生产资格。":"本轮继承已验收的生产权重。"):"本轮从冻结底模开始。"),"",
+    ...(run.parent?["本轮父代 `"+run.parent+"`。"+
+      (run.initial===run.parentFinal&&history.some(s=>s.key===run.parent&&s.final===run.initial)?"父代最终指纹与本轮初始指纹一致。":"等待独立核对父代参数。"),""]:[]),
     "本轮商品输入共 "+titles.length+" 条，超过 16 字的有 "+titles.filter(x=>shortTitle(x)!==x.normalize("NFKC").trim()).length+
     " 条，入库后模型另行截断 "+titles.filter(x=>title(x)!==x.normalize("NFKC").trim()).length+" 条。"+
     "训练 "+data.train.length+" 张，带近期成交信号 "+data.train.filter(x=>x.weight>1).length+" 张，测试 "+data.holdout.length+
     " 张，带近期成交信号 "+data.holdout.filter(x=>x.weight>1).length+" 张。",""];
   if(fixed){
+    if(run.parent&&report.reference){
+      const prior=pairedScore(data.holdout,report.reference,report.predictions);
+      lines.push("同一批 "+prior.n+" 张留出图，共 "+prior.total+" 项。完整父版答对 "+prior.before+
+        " 项，本轮更新前答对 "+fixed.before+" 项，更新后答对 "+prior.after+" 项。"+
+        (run.parentHead?"父代分类器与 LoRA 均已核对。":"更新前已重新拟合分类器。")+
+        "完整版本对比改对 "+prior.gain+" 项，改错 "+prior.loss+" 项。","");
+    }
     if(data.objective&&report.objective===data.objective){
       const byImage=new Map(data.train.map(r=>[r.image,r]));
       const a=report.diagnostics;

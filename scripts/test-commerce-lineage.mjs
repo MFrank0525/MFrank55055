@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import {digest} from "../dist/src/autolist/scene-learning.js";
+import {base,schema,fields,readoutVersion,objectiveVersion} from "./commerce-training-rules.mjs";
+import {increment,eligibleFields,selectOrigin,planReceipt,verifyPlan,verifyLineage,productionOrigin} from "./commerce-lineage.mjs";
+import {refreshQueue} from "./commerce-forward-queue.mjs";
+import {screened} from "./commerce-forward-rules.mjs";
+const metadata={base,schema,review:"vision-text-v2",method:"product-contrast-v3",readout:readoutVersion,objective:objectiveVersion,fold:2};
+const key=digest("older"),adapter=digest("adapter"),final=digest("trained");
+const seed={...metadata,key,adapter,final,status:"qualified",active:key,finished:3000,
+  checks:{qualified:true,allowed:["subtitle"],control:{mean:0.54,per:{subtitle:0.62}},after:{mean:0.56,per:{subtitle:0.67}}}};
+const score={wins:0,equal:4,consistent:true,rejected:0,losses:0};
+const teacher={at:3100,result:{key,adapter,samples:5,supported:[],scores:{subtitle:score}}};
+const inspect=run=>({run,teacher});
+const rejected={...seed,key:digest("newer"),status:"quarantined"};
+assert.deepEqual(eligibleFields(seed,teacher),["subtitle"]);
+assert.deepEqual(screened(seed,teacher),[]);
+for(const change of [{losses:1},{consistent:false},{rejected:1},{equal:2}]){
+  const bad={...teacher,result:{...teacher.result,scores:{subtitle:{...score,...change}}}};
+  assert.deepEqual(eligibleFields(seed,bad),[]);
+}
+assert.deepEqual(eligibleFields({...seed,priorCorrections:{count:2,correct:1}},teacher),[]);
+assert.deepEqual(eligibleFields({...seed,checks:{...seed.checks,after:{mean:0.54,per:{subtitle:0.62}}}},teacher),[]);
+const withProtected={...seed,parentFields:["layout"],checks:{...seed.checks,
+  after:{mean:0.56,per:{subtitle:0.67,layout:0.65}},reference:{per:{layout:0.66}}}};
+assert.deepEqual(eligibleFields(withProtected,teacher),[]);
+const original=selectOrigin(metadata,[seed,rejected],null,inspect);
+assert.equal(original.parent,key);
+assert.equal(original.incumbent,null);
+assert.equal(original.parentFinal,final);
+assert.equal(original.parentAdapter,adapter);
+assert.equal(productionOrigin(original),null);
+assert.equal(productionOrigin({parent:key}),key);
+const nextKey=digest("isolated child"),nextWeight=digest("child adapter");
+const child={...seed,...original,key:nextKey,active:nextKey,adapter:nextWeight};
+const ballot={...teacher,result:{...teacher.result,key:nextKey,adapter:nextWeight,supported:["subtitle"],
+  scores:{subtitle:{...score,wins:2,equal:2}}}};
+const queueIO={now:()=>4000,write:()=>{},read:k=>k==="training/latest-teacher.json"?{key:nextKey}:
+  k==="training/history/"+nextKey+".json"?child:k==="training/teacher/"+nextKey+".json"?ballot:null};
+assert.equal(refreshQueue(queueIO,null,null).items.length,1);
+assert.equal(refreshQueue(queueIO,null,{key}).items.length,0);
+assert.equal(selectOrigin(metadata,[seed],{key,adapter,allowed:["subtitle"]},inspect).incumbent,key);
+assert.throws(()=>selectOrigin(metadata,[seed],{key,adapter:digest("bad")},inspect));
+assert.throws(()=>productionOrigin({...original,incumbent:digest("other")}));
+assert.equal(selectOrigin(metadata,[rejected],null,inspect).parent,null);
+assert.equal(selectOrigin(metadata,[seed],null,()=>null).parent,null);
+for(const k of ["base","schema","fold","method","readout","review","objective"])
+  assert.equal(selectOrigin(metadata,[{...seed,[k]:"old"}],null,inspect).parent,null);
+const old=Array.from({length:300},(_,i)=>({group:"g"+(i%12),image:digest("img"+i),qualityKey:digest("q"+i),product:"item"+i,y:[1],weight:1}));
+const fresh=[...old,{...old[0],image:digest("unseen")}].map(r=>({...r}));
+fresh[0].teacherFocus=[1];fresh[1].revisit=[2];fresh[2].weight=1.2;fresh[3].qualityKey=digest("updated");
+const updateImages=increment(fresh,old);
+assert.ok(updateImages.length<100&&updateImages.length>=32);
+assert.deepEqual(updateImages,increment(fresh,old));
+assert.ok([0,1,2,3,300].every(n=>updateImages.includes(fresh[n].image)));
+assert.equal(new Set(updateImages).size,updateImages.length);
+assert.equal(new Set(fresh.filter(r=>updateImages.includes(r.image)).map(r=>r.group)).size,12);
+assert.throws(()=>increment([...fresh,fresh[0]],old));
+const data={...metadata,key:digest("child"),fields,train:fresh,holdout:[{image:digest("held out")}]};
+const settings={...original,updateImages};
+const proof=planReceipt(data,settings,rejected.key);
+assert.ok(verifyPlan(proof,data,settings,rejected.key));
+assert.throws(()=>verifyPlan(proof,{...data,train:fresh.slice(1)},settings,rejected.key));
+assert.throws(()=>verifyPlan(proof,data,{...settings,parent:null},rejected.key));
+assert.throws(()=>verifyPlan(proof,data,settings,key));
+const report={key:data.key,parent:key,initial:final,updateImages,examples:updateImages.length,reference:[[]]};
+const prior={...metadata,key,train:old,fields};
+const head=digest("preserved head"),fixed={...settings,parentHead:head,recall:[]};
+const frozen={...report,head:{predictions:report.reference,sha:head,inherited:key}};
+assert.ok(verifyLineage(data,fixed,frozen,{...seed,head},prior));
+assert.throws(()=>verifyLineage(data,fixed,{...frozen,head:{...frozen.head,sha:digest("refit")}}, {...seed,head},prior));
+assert.throws(()=>verifyLineage(data,fixed,{...frozen,reference:[[2]]}, {...seed,head},prior));
+assert.ok(verifyLineage(data,settings,report,seed,prior));
+for(const amend of [{initial:digest("fresh reset")},{parent:null},{updateImages:updateImages.slice(1)},{reference:null},{examples:2}])
+  assert.throws(()=>verifyLineage(data,settings,{...report,...amend},seed,prior));
+assert.throws(()=>verifyLineage(data,settings,report,{...seed,adapter:digest("bad")},prior));
+assert.throws(()=>verifyLineage(data,{...settings,updateImages:[data.holdout[0].image]},report,seed,prior));
+import {freezeBatch,readBatch,retryBatch} from "./commerce-batch.mjs";
+const db=new Map(),put=(k,v)=>db.set(k,structuredClone(v)),get=k=>db.get(k);
+const pending=freezeBatch(data,settings,rejected.key,{reason:"teacher"},3200,put);
+put("training/pending.json",{...pending,status:"yielded"});
+assert.equal(retryBatch(get),true);
+assert.deepEqual(readBatch(rejected.key,get).data,data);
+assert.throws(()=>readBatch(key,get));
+const saved=get("training/pending.json");
+assert.throws(()=>readBatch(rejected.key,k=>k==="training/pending.json"?saved:undefined));
+const altered=structuredClone(saved);altered.plan.settings=digest("different");put("training/pending.json",altered);
+assert.throws(()=>readBatch(rejected.key,get));
+put("training/pending.json",{...pending,status:"failed"});
+assert.deepEqual(readBatch(rejected.key,get).settings,settings);
+put("training/pending.json",{...pending,status:"qualified"});
+assert.equal(retryBatch(get),false);
+console.log("Verified isolated LoRA inheritance, frozen batch, rehearsal and production separation passed");

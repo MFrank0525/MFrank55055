@@ -6,6 +6,8 @@ import {fileURLToPath} from "node:url";
 import {getOrderedShopCodes} from "../dist/src/autolist/shop-rules.js";
 import {cursor} from "../dist/src/autolist/shop-study-rules.js";
 import {root,vault,load,read} from "./shop-study-collect.mjs";
+import {auditOrigin} from "./commerce-ancestry.mjs";
+import {verifyPlan} from "./commerce-lineage.mjs";
 import {store,verifyReplay} from "./commerce-training.mjs";
 import {reviewMistakes,verifyPractice} from "./commerce-practice.mjs";
 import {partitionHistory} from "./commerce-curriculum.mjs";
@@ -121,6 +123,25 @@ export function auditLearning(){
     assert.deepEqual(s.correction,correctionScore(data,r.diagnostics?.trainAnswers));
     improvedFields+=s.correction?.correct??0;
     const past=pastQuestions(used),settings=read(path.join(dir,"settings.json"));
+    auditOrigin(s,data,settings,r);
+    if(s.continuation){
+      const plan=paired("training/plans/"+s.key+".json");
+      verifyPlan(s.plan,plan.data,plan.settings,used.at(-1)?.key);
+      assert.deepEqual(plan.data,data);
+      assert.deepEqual(plan.settings,settings);
+      assert.deepEqual(plan.evidence,s.evidence);
+      assert.equal(plan.at,s.at);
+      assert.equal(s.resumedSteps,r.resumedSteps??0);
+      assert.equal(!!s.checkpointRejected,!!r.checkpointRejected);
+      assert.ok(Number.isSafeInteger(s.resumedSteps)&&s.resumedSteps>=0&&s.resumedSteps<=r.steps);
+      if(s.parent){
+        const source=used.findIndex(d=>d.key===s.parent);
+        assert.ok(source>=0);
+        assert.equal(r.initial,runs[source].final);
+        assert.equal(s.parentAdapter,runs[source].adapter);
+        assert.equal(s.parentTeacher,sha(JSON.stringify(paired(receiptPath(s.parent)))));
+      }
+    }
     assert.deepEqual(s.priorCorrections,scorePast(past,settings,r.priorAnswers));
     if(settings.classFocus!==undefined||settings.classSource!==undefined){
       const prior=used.at(-1);
@@ -129,7 +150,13 @@ export function auditLearning(){
     }
     if(hasRecall(data.readout)){
       assert.deepEqual(settings.recall,trainingRecall(data,past));
-      assert.equal(r.head.recall,settings.recall.length);
+      if(settings.parentHead){
+        const parent=runs.find(x=>x.key===settings.parent);
+        assert.equal(settings.parentHead,parent.head);
+        const original=read(path.join(store,"runs",parent.key,"report.json")).head;
+        for(const field of ["rows","recall","tuning","version","parameters","sha"])assert.deepEqual(r.head[field],original[field]);
+        assert.deepEqual(r.head.predictions,r.reference);
+      }else assert.equal(r.head.recall,settings.recall.length);
     }
     verifyPractice(data,used.at(-1),runs[used.length-1]?.diagnostics?.trainAnswers,practiced);
     assert.equal(s.final,r.final);
@@ -223,6 +250,8 @@ export function auditLearning(){
   const vaultOnly=proof.filter(v=>v.vaultOnly&&runs.some(r=>r.key===v.run&&r.adapter===v.adapter&&r.final===v.final&&v.matched===r.checked));
   return {ok:true,completed:sequence.completed.length,shop:sequence.code,timedWaits:timing.length,
     measuredObservations:receipts.filter(r=>r.kind==="observation").length,
+    inherited:runs.filter(s=>s.parent).length,isolated:runs.filter(s=>s.parent&&s.continuation&&!s.incumbent).length,
+    gradientRowsSaved:runs.reduce((n,s)=>n+(s.train-(s.updated??s.train)),0),
     files:all.weights.length,trained:runs.length,uniqueParameters:unique.size,recomputedDeltas:verifiedDeltas,
     coldReplayRows:evaluated,independentOcrRows:checks,practicedFields:practiced.size,restoredFromVault:vaultOnly.map(v=>v.matched),
     verifiedReadouts,masteredPrior:latest?.priorCorrections?.correct??0,priorTests:latest?.priorCorrections?.count??0,

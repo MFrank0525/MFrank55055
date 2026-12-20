@@ -56,7 +56,22 @@ export function recordSceneImages(root: string, caseId: string,
   const prior=fs.existsSync(file)?readImageSet(root,key):undefined;
   const recordedAt=prior?.recordedAt??new Date().toISOString();
   const evidence={caseId,records,recordedAt};
-  atomicWriteJson(file, {...evidence,checksum:digest(JSON.stringify(evidence))});
+  const checksum=digest(JSON.stringify(evidence));
+  if(prior){
+    const previous=digest(JSON.stringify(prior));
+    // Replaying the same paid slots must not invalidate the idle worker's input stamp.
+    if(previous===checksum)return key;
+    // Retain every distinct review under the backup tree. Only the latest
+    // top-level record is eligible for training, even if a recheck failed.
+    const history=path.join(root,"images","history",key,previous+".json");
+    fs.mkdirSync(path.dirname(history),{recursive:true,mode:0o700});
+    try { fs.linkSync(file,history); }
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="EEXIST" ||
+        !fs.readFileSync(history).equals(fs.readFileSync(file)))throw error;
+    }
+  }
+  atomicWriteJson(file, {...evidence,checksum});
   return key;
 }
 

@@ -6,7 +6,10 @@ import {spawn} from "node:child_process";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import * as evidence from "../dist/src/autolist/scene-image-training.js";
 import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
-import {reviewStamp} from "../dist/src/autolist/scene-release.js";
+import {reviewStamp,validId} from "../dist/src/autolist/scene-release.js";
+import {sceneScope,activeScene} from "./scene-continuation.mjs";
+import {base as snapshot} from "./commerce-training-rules.mjs";
+export {sceneScope};
 import {digest,loadCase} from "../dist/src/autolist/scene-learning.js";
 import {parseAnswer} from "./scene-exam.mjs";
 import {LOCAL_QWEN_SCENE_PLANNER_VERSION as version} from "../dist/src/autolist/qwen-scene-planner.js";
@@ -70,8 +73,21 @@ export function assessTraining(root,data,report,source=data.dataset){
     const c=loadCase(root,manifest.needSources[needs.length+i]);
     return !q.content.includes(c.product)||q.content.includes(c.task)||JSON.parse(a.content).userNeed!==c.task;
   }))throw Error("Unverified product task");
-  const result=compareCandidates(report,probes.map(([,answer])=>JSON.parse(answer.content)),products);
-  const need=compareNeeds(report.needs,masked.map(([,answer])=>JSON.parse(answer.content).userNeed));
+  const scenes=probes.map(([,answer])=>JSON.parse(answer.content));
+  const tasks=masked.map(([,answer])=>JSON.parse(answer.content).userNeed);
+  const result=compareCandidates(report,scenes,products);
+  const need=compareNeeds(report.needs,tasks);
+  const parent=report.scene?.parent;
+  if(parent){
+    const control=report.control;
+    if(!validId(parent.adapter)||!validId(parent.final)||parent.final!==report.initial||
+       !Number.isFinite(control?.loss))throw Error("Unconfirmed scene parent");
+    const prior=compareCandidates({...report,baseline:control.scenes},scenes,products);
+    const demand=compareNeeds({...report.needs,baseline:control.needs},tasks);
+    if(!(report.after<control.loss)||result.adapted<prior.original||need.adapted<demand.original)
+      result.status="quarantined";
+    result.parent={adapter:parent.adapter,loss:control.loss,scenes:prior.original,needs:demand.original};
+  }
   if(!data.ready||need.adapted<Math.max(1,need.original))result.status="quarantined";
   return {...result,realProducts:new Set(products).size,need};
 }
@@ -91,6 +107,27 @@ function verifiedAdapter(root,key){
   if(actual!==key||report.adapter!==key||report.initial===report.final||!Number.isInteger(report.changed)||report.changed<1||
      ![report.delta,report.effective].every(n=>Number.isFinite(n)&&n>0))throw Error("No verified scene weight update");
   return report;
+}
+
+export function sceneParent(root,data,current){
+  try{
+    const adapter=activeScene(root,data);
+    if(!adapter)return null;
+    current??=sceneScope(data);
+    const prior=verifiedAdapter(root,adapter);
+    if(prior.base!==snapshot||prior.rank!==8||prior.scale!==8||prior.schema!==undefined||
+       JSON.stringify(prior.layers)!=="[35,39]"||JSON.stringify(prior.targets)!=='["q_proj","v_proj","o_proj"]'||
+       !validId(prior.scene?.scope)||!validId(prior.final)||!validId(prior.initial)||
+       path.dirname(prior.dataset)!==path.join(root,"image-training")||!validId(path.basename(prior.dataset)))return null;
+    const old=read(path.join(prior.dataset,"manifest.json"));
+    if(!old.ready||old.version!==data.version||old.policy!==data.policy||old.rubric!==data.rubric||
+       old.key!==path.basename(prior.dataset)||old.key===data.key)return null;
+    const original={...old,dataset:prior.dataset,filesHash:prior.files};
+    const previous=sceneScope(original);
+    if(previous.scope!==prior.scene.scope||![...previous.rows].every(r=>current.rows.has(r))||
+       assessTraining(root,original,prior).status!=="candidate")return null;
+    return {adapter,final:prior.final};
+  }catch{return null}
 }
 
 export async function autoTrain(root){
@@ -131,7 +168,10 @@ export async function autoTrain(root){
       if(Object.entries(data.filesHash).every(([file,id])=>prior.files?.[file]===id))
         return finish(prior,path.join(folder,prev.previousKey));
     }
-    const child=spawn(python,["-u","scripts/scene-lora.py","--train",data.dataset],
+    const current=sceneScope(data),parent=sceneParent(root,data,current);
+    const scene={scope:current.scope,parent};
+    if(modelBusy(root,120000)||inputStamp(root)!==stamp)return save("waiting");
+    const child=spawn(python,["-u","scripts/scene-lora.py","--train",data.dataset,"--scene",JSON.stringify(scene)],
       {stdio:["ignore",log,log],timeout:4500000,env:{...process.env,HF_HUB_OFFLINE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
     const monitor=setInterval(()=>{
       if(modelBusy(root,120000)||inputStamp(root)!==stamp||fs.existsSync(path.join(root,"pause-training"))){
@@ -150,7 +190,10 @@ export async function autoTrain(root){
     if(result!==0)throw Error("Training failed, inspect training.log");
     const {key}=read(path.join(data.dataset,"trained.json"));
     if(key===prev.lastAdapter)throw Error("Repeated scene weights");
-    return finish(verifiedAdapter(root,key));
+    const report=verifiedAdapter(root,key);
+    if(JSON.stringify(report.scene)!==JSON.stringify(scene)||sceneScope(data).scope!==scene.scope||
+       parent&&sceneParent(root,data,current)?.adapter!==parent.adapter)throw Error("Changed scene parent or inputs");
+    return finish(report);
   }catch(error){
     const attempts=state.attempts+1;
     return save("error",{attempts,retryAt:Date.now()+60000*attempts,error:String(error).slice(0,300)});

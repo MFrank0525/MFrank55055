@@ -115,7 +115,7 @@ def loss(model,x,start):
 def evaluate(model,data):
     return sum(loss(model,*r).item() for r in data)/len(data)
 
-def train(model,tok,d):
+def train(model,tok,d,scene=None):
     import random,math
     train_rows,valid_rows=rows(d,"train"),rows(d,"holdout")
     train_data=[sample(tok,r) for r in train_rows]
@@ -141,9 +141,25 @@ def train(model,tok,d):
     baseline=[infer(model,tok,p) for p in probe]
     base_output=baseline[0]
     print("Before",base_output,flush=True)
-    from weight_audit import snapshot,measure
-    attach(model)
+    from weight_audit import snapshot,measure,fingerprint
+    parent=scene.get("parent") if scene else None
+    if parent:
+        if not needs:raise ValueError("Parent requires both scene tasks")
+        prior=restore_adapter(model,parent["adapter"])
+        if (not prior.get("scene",{}).get("scope") or prior.get("final")!=parent["final"]
+                or prior["adapter"]!=parent["adapter"] or not prior.get("needs")
+                or prior["rank"]!=RANK or prior["scale"]!=SCALE
+                or tuple(prior["targets"])!=TARGETS or tuple(prior["layers"])!=LAYERS):
+            raise ValueError("Incompatible scene parent")
+        # Identical unseen prompts, first on the unmodified base above,
+        # then on the verified incumbent, and finally on the child.
+        control=dict(loss=evaluate(model,valid),scenes=[infer(model,tok,p) for p in probe],
+                     needs=[infer(model,tok,p,96) for p in needs["probe"]])
+    else:
+        attach(model)
     initial=snapshot(model)
+    if parent and fingerprint(initial)!=parent["final"]:
+        raise ValueError("Scene parent fingerprint changed")
     optimizer=optim.Adam(learning_rate=0.00003)
     step=nn.value_and_grad(model,loss)
     history=[]
@@ -177,6 +193,10 @@ def train(model,tok,d):
                     status="experimental")
         if needs:
             report["needs"]=needs
+        if scene:
+            report["scene"]=scene
+        if parent:
+            report["control"]=control
         (Path(tmp)/"manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
         dest=adapted/key
         if not dest.exists():Path(tmp).rename(dest)
@@ -185,13 +205,13 @@ def train(model,tok,d):
         receipt.replace(d/"trained.json")
         print("Adapter",key,"Holdout",before,after,report["output"])
 
-def reload_adapter(model,tok,key,prompt):
+def restore_adapter(model,key):
     import re
     if not re.fullmatch("[a-f0-9]{64}",key):raise ValueError("Invalid adapter")
     d=ROOT/"adapters"/key
     report=json.loads((d/"manifest.json").read_text())
     weights=d/"adapter.safetensors"
-    if report["base"]!=BASE or sha(weights.read_bytes())!=key:raise ValueError("Adapter mismatch")
+    if report["base"]!=BASE or report["adapter"]!=key or sha(weights.read_bytes())!=key:raise ValueError("Adapter mismatch")
     attach(model)
     params=mx.load(str(weights))
     expected=dict(tree_flatten(model.trainable_parameters()))
@@ -202,6 +222,10 @@ def reload_adapter(model,tok,key,prompt):
     if "final" in report:
         from weight_audit import snapshot,fingerprint
         if fingerprint(snapshot(model))!=report["final"]:raise ValueError("Parameter replay mismatch")
+    return report
+
+def reload_adapter(model,tok,key,prompt):
+    report=restore_adapter(model,key)
     output=infer(model,tok,prompt or report["prompt"])
     print(output)
     if not prompt and output!=report["output"]:raise ValueError("Reload changed prediction")
@@ -213,6 +237,7 @@ if __name__=="__main__":
     group.add_argument("--adapter")
     group.add_argument("--check",action="store_true")
     parser.add_argument("--prompt")
+    parser.add_argument("--scene",type=json.loads)
     parser.add_argument("--compare",type=Path)
     parser.add_argument("--batch", action="store_true")
     args=parser.parse_args()
@@ -228,7 +253,7 @@ if __name__=="__main__":
         raise SystemExit(0)
     mx.random.seed(42)
     model,tok=load_base()
-    if args.train:train(model,tok,args.train.resolve())
+    if args.train:train(model,tok,args.train.resolve(),args.scene)
     elif args.batch:
         import sys
         payload=json.load(sys.stdin)

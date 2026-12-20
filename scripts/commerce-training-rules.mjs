@@ -143,15 +143,28 @@ export function evaluate(data,r){
          !Array.isArray(row)||row.length!==Object.keys(fields).length||
          row.some((value,i)=>!Number.isInteger(value)||!Object.values(fields)[i][value])))throw Error("Invalid training anchor evidence");
   }
-  const steps=paired?Math.ceil(data.train.length/2):data.train.length;
+  const images=r.updateImages;
+  if(images!==undefined){
+    const selected=new Set(images);
+    if(!paired||!hash(r.parent)||!Array.isArray(images)||!images.length||images.length!==selected.size||
+      r.reference?.length!==data.holdout.length||
+      data.train.filter(r=>selected.has(r.image)).map(r=>r.image).join()!==images.join())
+      throw Error("Invalid continuation rows");
+  }
+  const examples=images?.length??data.train.length;
+  const steps=paired?Math.ceil(examples/2):examples;
   if(!Number.isFinite(r.before)||!Number.isFinite(r.after)||data.key!==r.key||r.steps!==steps)throw Error("mismatched run");
-  if(paired&&(r.method!==data.method||r.examples!==data.train.length||r.loss?.length!==steps||!r.loss.every(Number.isFinite)||
-      r.contrasts?.length!==Object.keys(fields).length||!r.contrasts.every(n=>Number.isInteger(n)&&n>=0&&n<=Math.floor(data.train.length/2))))
+  if(paired&&(r.method!==data.method||r.examples!==examples||r.loss?.length!==steps||!r.loss.every(Number.isFinite)||
+      r.contrasts?.length!==Object.keys(fields).length||!r.contrasts.every(n=>Number.isInteger(n)&&n>=0&&n<=Math.floor(examples/2))))
     throw Error("Invalid paired training receipt");
   let control;
   if(data.readout||r.head){
+    const inherited=r.head?.inherited;
+    const validRows=inherited?hash(inherited)&&inherited===r.parent&&hash(r.head.sha)&&
+      Number.isSafeInteger(r.head.rows)&&r.head.rows>=32&&JSON.stringify(r.head.predictions)===JSON.stringify(r.reference):
+      r.head?.rows===data.train.length;
     if(!paired||!(data.readout==="product-readout-v1"||hasRecall(data.readout))||r.head?.version!==data.readout||!hash(r.head.sha)||!hash(r.head.scoreHash)||
-        !Number.isFinite(r.head.loss)||r.head.rows!==data.train.length||!Number.isSafeInteger(r.head.parameters)||r.head.parameters<=0||
+        !Number.isFinite(r.head.loss)||!validRows||!Number.isSafeInteger(r.head.parameters)||r.head.parameters<=0||
         r.head.tuning?.length!==7||!r.head.tuning.every(t=>[0.12,0.4,1].includes(t.penalty)&&[0.55,1].includes(t.offset)))
       throw Error("Invalid readout control");
     const titles=new Set(data.train.map(r=>shortTitle(r.product)));
