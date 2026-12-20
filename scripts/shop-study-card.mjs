@@ -72,7 +72,10 @@ export async function cardSnapshot(q,shop,w){
       empty:!heads.length&&all(document,'[class*="table-placeholder"]').some(n=>n.innerText.includes("暂无数据"))};
     const headers=all(heads[0],"th").map(n=>n.innerText.replace(/\s+/g,""));
     const scope=heads[0].closest('[class*="-table-container"]')??heads[0].closest("table");
-    const lines=all(scope,"tbody tr").filter(n=>n.cells.length===headers.length);
+    // Aurora inserts a zero-height copy of the headings in tbody. It still
+    // has a client rect. Exclude only the sizing row, never a malformed item.
+    const lines=all(scope,"tbody tr").filter(n=>n.cells.length===headers.length&&
+      !n.matches('tr.aurora-table-measure-row[aria-hidden="true"]:not([data-row-key])'));
     const data=lines.map(n=>{
       const first=n.cells[0],ids=first.innerText.match(/\b\d{15,24}\b/g);
       const img=first.querySelector("img")?.src;
