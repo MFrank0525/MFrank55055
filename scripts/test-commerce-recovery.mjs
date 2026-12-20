@@ -110,3 +110,4 @@ const after=score([changed,testCase],[wrong,testCase.y]);
 assert.deepEqual(matched([before,after]),{count:1,scores:[0,1]});
 assert.equal(matched([before,score([changed],[wrong])]),undefined);
 console.log("Report deferral, bounded same-shop retry and channel isolation passed");
+await import("./test-compass-cooldown.mjs");

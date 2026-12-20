@@ -44,23 +44,23 @@ async function confirm(signal){
   const close=()=>context.close().catch(()=>{});
   signal.addEventListener("abort",close,{once:true});
   const seen=new Set(notified?[event.reason]:[]);
-  async function blocked(reason,source){
+  async function blocked(reason,source,retryAfter=0){
     if(!seen.has(reason)){
       seen.add(reason);
       fs.copyFileSync(hold,hold+"."+event.at);
-      recordFailure(state,Object.assign(Error(reason),{source}));
+      recordFailure(state,Object.assign(Error(reason),{source,retryAfter}));
       event=read(hold);
       console.log("已暂停，请在学习窗口按平台要求处理。",source);
       console.log("Feishu",await notifyHold());
     }
     if(reason==="doudian_rate_limited"){
-      if(read(hold).at===event.at)atomicWriteJson(hold,{...event,source,next:Date.now()+900000});
+      if(read(hold).at===event.at)atomicWriteJson(hold,{...event,source,next:Math.max(event.next??0,retryAfter,Date.now()+900000)});
       throw Error("已限流，请按平台提示等待。");
     }
   }
   async function checkReport(){
     try{await guard()}catch(e){
-      if(e.source)await blocked(e.message,e.source);
+      if(e.source)await blocked(e.message,e.source,e.retryAfter);
       throw Error("未能确认罗盘恢复，保持暂停。");
     }
   }
@@ -69,8 +69,8 @@ async function confirm(signal){
     while(!signal.aborted&&!page.isClosed()){
       await waitForAnalysis(page);
       signal.throwIfAborted();
-      if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
       if(compass)await checkReport();
+      if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
       const probe=await observeDoudianAccess(page).catch(()=>null);
       if(!probe){confirmed=0;continue}
       if(probe.code){
@@ -108,12 +108,12 @@ async function confirm(signal){
         page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
       await tab.waitForLoadState("domcontentloaded");
       await ready(tab,true);
-      if(event.reason==="doudian_rate_limited"){
+      if(["doudian_rate_limited","compass_retry_failed"].includes(event.reason)){
         try{
           await cardView(tab,shop,week(Date.now()),signal,guard);
           await ready(tab,true);
         }catch(e){
-          if(e.source)await blocked(e.message,e.source);
+          if(e.source)await blocked(e.message,e.source,e.retryAfter);
           if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
           throw Error("商品卡报表未通过核对，保持暂停。");
         }

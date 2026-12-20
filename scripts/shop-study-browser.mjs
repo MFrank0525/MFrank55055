@@ -1,3 +1,4 @@
+import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
 import {watchCompassAccess} from "./shop-study-signals.mjs";
 import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import fs from "node:fs";
@@ -22,8 +23,8 @@ async function isolated(signal,trace){
   let closing;
   async function close(){
     let timer;
-    closing??=context.close().catch(()=>{});
-    try{await Promise.race([closing,new Promise(resolve=>{timer=setTimeout(resolve,10000)})])}
+    closing??=context.close().then(()=>true,()=>false);
+    try{return await Promise.race([closing,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),10000)})])}
     finally{clearTimeout(timer)}
   }
   signal.addEventListener("abort",close,{once:true});
@@ -91,11 +92,18 @@ export async function inShop(shop,signal,action){
       }
     }
     const evidence=doudianEvidence(page.context());
-    if(!signal.aborted)try{await guard()}catch(e){if(e.source)error=e}
-    receipt.result=evidence?.code??(error?.source?error.message:signal.aborted?"yielded":"stopped");
-    receipt.source=evidence?.source??error.source;
-    throw Object.assign(error,{source:receipt.source,trace:name});
+    if(!signal.aborted)try{await guard()}catch(e){
+      if(e.source&&evidence?.code!=="doudian_verification_required"&&
+         (e.message!=="doudian_rate_limited"||!error.message.includes("login required")))error=e;
+    }
+    const reason=doudianHoldIn(error.message)??(error.message==="login required"?error.message:undefined);
+    receipt.result=reason??(signal.aborted?"yielded":"stopped");
+    receipt.source=error.source??evidence?.source;
+    const compass=evidence&&evidence.code===reason?evidence.compass:error.compass;
+    if(compass&&reason==="doudian_rate_limited"&&!await close())throw Object.assign(error,{compass:false,trace:name});
+    throw Object.assign(error,{compass,source:receipt.source,trace:name});
   }finally{
+    signal.removeEventListener("abort",close);
     await close();
     atomicWriteJson(path.join(os.homedir(),"MFrank55055-commerce","timing",name),{...receipt,finished:Date.now()});
     fs.rmSync(scratch,{recursive:true,force:true});

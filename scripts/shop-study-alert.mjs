@@ -18,6 +18,7 @@ const types={catalog:"商品管理",compass:"电商罗盘",learn:"主图读取"}
 const reasons=new Map([
   ["doudian_verification_required","检测到安全验证信号，请在电脑上核对并按平台提示完成验证。"],
   ["doudian_rate_limited","平台提示操作频繁，请先按平台说明等待，确认限制解除后再处理。"],
+  ["compass_retry_failed","仍未能核实原店的商品卡报表，请在电脑上核对罗盘。"],
   ["image rate limited","平台限制了图片请求，请确认限制解除后再处理。"],
   ["login required","学习专用窗口需要重新登录，请在电脑上完成登录。"]
 ]);
@@ -30,7 +31,9 @@ export function messageFor(h){
   }
   if(!/^(0[1-9]|1\d|20)$/.test(h?.code)||!Object.hasOwn(types,h.kind)||!Number.isSafeInteger(h.at)||!reasons.has(h.reason))return;
   const time=new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
-  return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,reasons.get(h.reason),
+  const retry=h.kind==="compass"&&h.compassRetry?
+    (h.interrupted?"罗盘限流后，原店重试中断，已停止自动访问。":"罗盘限流后已关闭学习窗口，等待至少一分钟并在原店重试一次。"):"";
+  return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,retry+reasons.get(h.reason),
     "这是独立的学习窗口。若未看到提示，请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
     "保留当前店序。完成后系统会核对同一家店。不要在飞书发送验证码或密码。"].join("\n");
 }

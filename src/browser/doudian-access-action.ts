@@ -6,11 +6,14 @@ import { doudianHoldMessage, visibleDoudianHold, type AccessHold } from "./doudi
 // decision for this connection, including popups and newly opened shop tabs.
 interface AccessSignal {
   code?: AccessHold;
+  compass?: boolean;
   source?: "http-429" | "visible-element" | "unconfirmed-element" | "page-text" | "notice";
 }
 const holds = new WeakMap<BrowserContext, AccessSignal>();
 export const doudianEvidence=(context:BrowserContext)=>holds.get(context);
 const watched = new WeakSet<BrowserContext>();
+
+const onCompass = (url: string) => url.startsWith("https://compass.jinritemai.com/");
 
 function isShopUrl(url: string): boolean {
   return /^https:\/\/(?:[\w-]+\.)*jinritemai\.com(?:[/:]|$)/i.test(url);
@@ -27,7 +30,10 @@ export function watchDoudianAccess(context: BrowserContext): void {
   context.on("response", response => {
     if (response.status() === 429 && isShopUrl(response.url())
         && ["document", "fetch", "xhr"].includes(response.request().resourceType())) {
-      holds.set(context, {code:"doudian_rate_limited",source:"http-429"});
+      // A later Compass response cannot turn a verification or a seller hold into a retry.
+      const compass=onCompass(response.url());
+      if(compass&&holds.has(context))return;
+      holds.set(context, {code:"doudian_rate_limited",source:"http-429",compass});
     }
   });
 }
@@ -70,7 +76,7 @@ export async function assertDoudianAccess(page: Page): Promise<void> {
   const context=page.context();
   checkHold(context);
   const signal=await observeDoudianAccess(page);
-  if(signal.code&&!holds.has(context))holds.set(context,signal);
+  if(signal.code&&!holds.has(context))holds.set(context,{...signal,compass:onCompass(page.url())});
   checkHold(context);
 }
 

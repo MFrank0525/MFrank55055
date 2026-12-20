@@ -5,6 +5,7 @@ import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay,cursor,advance} from "../dist/src/autolist/shop-study-rules.js";
 import {library} from "../dist/src/autolist/scene-learning.js";
 import {active,busy,root,vault,background,read,load,save,captureStore,recordFailure,platformStop} from "./shop-study-collect.mjs";
+import {CompassDeferred} from "./shop-study-throttle.mjs";
 import {planRecheck,visitFor} from "./shop-study-recovery.mjs";
 import {learnStore,rebuild,refreshReport} from "./shop-study-learn.mjs";
 import {validatePending} from "./shop-study-validate.mjs";
@@ -121,6 +122,7 @@ export async function studyTick({short=false}={}){
       atomicWriteJson(path.join(root,"worker.json"),{at:new Date().toISOString(),shop:state.code,step:state.phase,result,pending,next:next.code});
       return result;
     }catch(error){
+      if(error instanceof CompassDeferred)return "backoff";
       if(signal.aborted&&!platformStop(error))return "yielded";
       const result=recordFailure(state,error);
       if(result==="hold")await relay();

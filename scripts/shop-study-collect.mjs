@@ -6,6 +6,7 @@ import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay} from "../dist/src/autolist/shop-study-rules.js";
+import {clearCompassRetry,visitCompass} from "./shop-study-throttle.mjs";
 import {nextFailure} from "./shop-study-recovery.mjs";
 import {inShop,collectListings} from "./shop-study-browser.mjs";
 import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src/browser/profile-lease.js";
@@ -80,7 +81,12 @@ export async function captureStore(state,signal){
   const kind=state.phase;
   if(!shop||!["catalog","compass"].includes(kind))throw Error("invalid study step");
   const capture=kind==="catalog"?collectListings:(await import("./shop-study-compass.mjs")).collectCompass;
-  const data=await inShop(shop,signal,page=>capture(page,shop,signal));
+  const visit=()=>inShop(shop,signal,page=>capture(page,shop,signal));
+  const data=kind==="catalog"?await visit():await visitCompass(state,signal,visit,{dir:root,ready:()=>{
+    const current=load("sequence.json");
+    return !busy()&&fs.existsSync(path.join(root,"signed-in"))&&current?.phase==="compass"&&
+      current.code===state.code&&current.started===state.started&&current.at===state.at;
+  }});
   signal.throwIfAborted();
   if(chinaDay(data.at)!==chinaDay(Date.now())||data.code!==state.code)throw Error("capture identity changed");
   for(const prior of state.completed){
@@ -93,13 +99,21 @@ export function platformStop(error){
   const reason=safeError(error);
   return !!doudianHoldIn(reason)||reason==="login required"||reason==="image rate limited";
 }
-export function recordFailure(state,error){
-  const reason=safeError(error),hold=platformStop(error);
-  const at=Date.now(),retry=path.join(root,"ordered-retry.json");
+export function recordFailure(state,error,dir=root){
+  const failed=state.phase==="compass"&&error.compassRetry;
+  const platform=platformStop(error),hold=platform||!!failed;
+  const reason=failed&&!platform?"compass_retry_failed":safeError(error);
+  const at=Date.now(),retry=path.join(dir,"ordered-retry.json");
   const prior=!hold&&fs.existsSync(retry)?read(retry):null;
   const result={kind:state.phase,code:state.code,reason,at,...nextFailure(prior,state,at),
     source:error?.source,trace:error?.trace};
+  if(failed){
+    result.compassRetry=failed;
+    result.interrupted=error.message==="compass_retry_interrupted";
+  }
+  if(error.retryAfter>result.next)result.next=error.retryAfter;
   if(!hold)save("failures/"+at+".json",result);
-  atomicWriteJson(path.join(root,hold?"hold":"ordered-retry.json"),result);
+  atomicWriteJson(hold?path.join(dir,"hold"):retry,result);
+  if(failed)clearCompassRetry(dir);
   return hold?"hold":"retry";
 }

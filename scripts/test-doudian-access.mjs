@@ -77,6 +77,13 @@ try {
   await assert.rejects(assertDoudianWorkspace(context),new RegExp(limited));
   await assert.rejects(assertDoudianAccess(await context.newPage()),new RegExp(limited));
   assert.equal(doudianEvidence(context).source,"http-429");
+  assert.equal(doudianEvidence(context).compass,false);
+  const message=await browser.newPage({serviceWorkers:"block"});
+  await message.route("**/*",route=>route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><div role="alert">请求频繁，请稍后再试</div>'}));
+  await message.goto("https://compass.jinritemai.com/shop");
+  await assert.rejects(assertDoudianAccess(message),new RegExp(limited));
+  assert.equal(doudianEvidence(message.context()).compass,true);
+  await message.close();
 
   // Reproduce a silent Compass business limit over HTTP 200 in a fully
   // routed local fixture. Do not click the card if the initial view is limited.

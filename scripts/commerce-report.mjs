@@ -5,6 +5,7 @@ import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
 import {root,load} from "./shop-study-collect.mjs";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {fields,evaluate,swappedProducts} from "./commerce-training-rules.mjs";
+import {compassRetry} from "./shop-study-throttle.mjs";
 import {deliveryStatus} from "./shop-study-alert.mjs";
 import {webJobs} from "./scene-web.mjs";
 import {trusted} from "./commerce-self-check.mjs";
@@ -141,6 +142,9 @@ function progress(history){
   return "等待积累可比的独立测试。";
 }
 function collection(seq){
+  const pending=compassRetry(root);
+  if(pending&&pending.code===seq?.code&&pending.started===seq.started)
+    return [seq.code+" 店罗盘限流，"+(pending.retryAt?"已开始原店重试，等待核验。":"已关闭学习窗口，最早在 "+stamp(pending.next)+" 重试一次。"),""];
   const file=path.join(root,"ordered-retry.json");
   if(fs.existsSync(file)){
     const retry=JSON.parse(fs.readFileSync(file,"utf8"));
