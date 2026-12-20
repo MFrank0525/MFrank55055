@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
-import {root,load} from "./shop-study-collect.mjs";
+import {root,load,snapshotPath} from "./shop-study-collect.mjs";
+import {engagementLines} from "./shop-study-engagement-report.mjs";
 import {captureLines} from "../dist/src/autolist/scene-capture-report.js";
 import {priorityLines} from "./learning-priority.mjs";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
@@ -197,7 +198,9 @@ export function writeReport(){
       "本机自动检查于 "+stamp(verified.at)+" 通过。已独立复算 "+verified.recomputed+" 轮参数变化，最新版本仅用备份重放 "+verified.recovered+" 张测试图。":
       "后台核验未通过，暂停使用专项权重。下次检查时间为 "+stamp(verified.retryAt)+"。",
     "", persisted?"备份目录另存了 "+persisted.files+" 个底模文件，最近一次完整校验于 "+stamp(persisted.at)+"。":"保留本机独立的原底模快照。",
-    "",...section("训练对照",()=>progressLines(history)),...section("市场数据",()=>marketLines(marketEvidence())),
+    "",...section("训练对照",()=>progressLines(history)),
+    ...section("商品卡曝光与点击",()=>engagementLines(seq,(kind,code,at)=>load(snapshotPath(kind,code,at)))),
+    ...section("市场数据",()=>marketLines(marketEvidence())),
     "", "## 老师评审和生产资格","",...oversight(state,pending,enabled,verified),
     "核对同一品类、同一选项的老师判断和跨店证据。未获准的建议不参与本次选稿。",
     "", "训练对象为冻结的千问 3.6 35B 语言层上的独立 LoRA。检验任务是根据商品名预测店铺主图的七项特征。标注来自本地视觉模型，未逐张人工确认。匹配率不能说明图片带来的转化提升。",

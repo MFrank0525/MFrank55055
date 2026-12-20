@@ -68,14 +68,60 @@ export function validateStudy(raw:unknown):Study{
 }
 export type Signals={
   cardOrders?:number|null;naturalOrders?:number|null;searchOrders?:number|null;searchBuyers?:number|null;naturalSearchOrders?:number|null;
-  nonAdPeriodOrders?:number|null;adCost?:number|null;searchClicks?:number|null;cardClicks?:number|null;
+  nonAdPeriodOrders?:number|null;adCost?:number|null;searchClicks?:number|null;
+  cardShow?:number|null;cardClicks?:number|null;cardClickCount?:number|null;
 };
+export interface CardEngagement {
+  show:number|null;clicks:number|null;clickCount:number|null;ctr:number|null;
+  conflict:boolean;kind:"clicked"|"exposed"|"none"|"conflict";
+}
+// Show and click UVs describe people. Repeated clicks are events, which
+// cannot be substituted for people when computing the click-through rate.
+export function cardEngagement(s:Signals):CardEngagement{
+  const show=count(s.cardShow)?s.cardShow:null;
+  const clicks=count(s.cardClicks)?s.cardClicks:null;
+  const clickCount=count(s.cardClickCount)?s.cardClickCount:null;
+  const clicked=(clicks??0)>0||(clickCount??0)>0;
+  const conflict=[s.cardShow,s.cardClicks,s.cardClickCount,s.cardOrders].some(n=>n!=null&&!count(n))||
+    (show!==null&&clicks!==null&&clicks>show)||
+    (clickCount!==null&&clicks!==null&&clickCount<clicks)||
+    ((show===0||clicks===0)&&clicked)||
+    ((s.cardOrders??0)>0&&(show===0||clicks===0||clickCount===0));
+  const ctr=!conflict&&show!==null&&show>0&&clicks!==null?clicks/show:null;
+  return {show,clicks,clickCount,ctr,conflict,
+    kind:conflict?"conflict":clicked?"clicked":(show??0)>0?"exposed":"none"};
+}
 export type Example={image:string;name:string;at:number;code:string;id:string;signals:Signals;study:Study;fresh:boolean};
 export function priority(r:{signals:Signals;fresh:boolean}){
   const s=r.signals;
   // These channels can overlap. Use the strongest observation, never sum them.
   const base=(s.naturalSearchOrders??0)>0?8:(s.naturalOrders??0)>0?7:(s.searchOrders??s.searchBuyers??0)>0?5:(s.nonAdPeriodOrders??0)>0?4:(s.cardOrders??0)>0?2:0;
   return base*(r.fresh?1.25:1);
+}
+type StudyCandidate={signals:Signals;fresh?:boolean;freshSale?:boolean;month?:number|null;rank?:number|null};
+// Queue tiers only. Preserve the separate order evidence used by training,
+// market evaluation and production advice. Reach alone is useful for contrasts.
+export function studyPriority(r:StudyCandidate){
+  const paid=priority({signals:r.signals,fresh:!!r.fresh});
+  if(paid)return paid;
+  const traffic=cardEngagement(r.signals);
+  if(traffic.kind==="clicked")return traffic.clicks===null?0.75:1;
+  return traffic.kind==="exposed"?0.5:0;
+}
+export function compareStudy(a:StudyCandidate,b:StudyCandidate){
+  const tier=studyPriority(a),diff=studyPriority(b)-tier;
+  if(diff)return diff;
+  if(tier>0&&tier<2){
+    const left=cardEngagement(a.signals),right=cardEngagement(b.signals);
+    // Prefer support before rates, so one click on one impression does not
+    // displace a sample with more distinct clickers.
+    const order=Number(!!b.fresh)-Number(!!a.fresh)||
+      (right.clicks??right.clickCount??0)-(left.clicks??left.clickCount??0)||
+      (tier===0.5?0:(right.ctr??-1)-(left.ctr??-1))||(right.show??0)-(left.show??0);
+    if(order)return order;
+  }
+  return Number(!!b.freshSale)-Number(!!a.freshSale)||Number((b.month??0)>0)-Number((a.month??0)>0)||
+    Number(!!b.fresh)-Number(!!a.fresh)||(a.rank??Infinity)-(b.rank??Infinity)||0;
 }
 const bands=["headline","subtitle","points"] as const;
 export function sizes(r:{headline:string;subtitle:string;points:string[]}){
@@ -191,8 +237,13 @@ export function join(catalog:Catalog,report?:Report){
   if(report){
     if(report.code!==catalog.code||report.shop!==catalog.shop||chinaDay(report.at)!==chinaDay(catalog.at))throw Error("cross-shop or stale evidence");
     checkPeriod(report,catalog.at);
+    if(catalog.rows.some(r=>r.shop!==catalog.shop)||new Set(catalog.rows.map(r=>r.id)).size!==catalog.rows.length)
+      throw Error("ambiguous catalog identity");
     for(const row of report.rows){
-      if(!listingId(row.id)||byId.has(row.id)||!count(row.cardOrders))throw Error("invalid link evidence");
+      const trafficOnly=row.cardOrders===null&&[row.cardShow,row.cardClicks,row.cardClickCount].some(count);
+      const channels=[row.naturalOrders,row.searchOrders,row.naturalSearchOrders,row.searchBuyers,row.nonAdPeriodOrders];
+      if(!listingId(row.id)||byId.has(row.id)||(!count(row.cardOrders)&&!trafficOnly)||
+        channels.some(n=>n!=null&&(!count(n)||n>(row.cardOrders??0))))throw Error("invalid link evidence");
       byId.set(row.id,row);
     }
   }

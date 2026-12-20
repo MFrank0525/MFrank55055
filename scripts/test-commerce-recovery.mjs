@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {checkResponse,watchCompassAccess} from "./shop-study-signals.mjs";
+import {accessIssue,checkResponse,watchCompassAccess} from "./shop-study-signals.mjs";
 import {missingListEvidence,emptyCard} from "./shop-study-compass.mjs";
 import {pendingReport,isPending,planRecheck,visitFor,channelCheckpoint,nextFailure,retryDelay} from "./shop-study-recovery.mjs";
 import {matched} from "./commerce-report.mjs";
@@ -21,22 +21,47 @@ checkResponse(empty,200);
 assert.equal(platformStop(Error("doudian_rate_limited")),true);
 assert.equal(platformStop(Error("login required")),true);
 assert.equal(platformStop(Error("missing data")),false);
-assert.throws(()=>checkResponse({code:11001,data:null},200),/rate_limited/);
+assert.equal(platformStop(Error("compass_permission_denied")),true);
+// An ambiguous code proves neither throttling nor a genuine zero.
+for(const payload of [{code:11001,data:null},{code:"11001",msg:"暂无数据"},
+  {code:11001,msg:"数据不足，无法计算该指标"},{status_code:11001,msg:"缺少有效订单"},
+  {code:0,base_resp:{status_code:"11001",status_message:"暂无可展示的频率数据"}}]){
+  assert.equal(accessIssue(payload,200),undefined);
+  assert.throws(()=>checkResponse(payload,200),{message:"compass unavailable 11001"});
+  assert.ok(!emptyCard(query,{...empty,...payload},body,shop,w));
+}
+for(const msg of ["无权限","该商品的查看权限不足","无权查看该数据","访问受限","没有权限查看商品频率","Permission denied"]){
+  assert.throws(()=>checkResponse({code:11001,msg},200),{message:"compass_permission_denied",source:"compass-permission"});
+}
+for(const [value,status] of [[{},403],[{code:403},200],[{base_resp:{status_code:403}},200]])
+  assert.throws(()=>checkResponse(value,status),{message:"compass_permission_denied"});
+for(const value of [{code:429},{status_code:"429"},{base_resp:{status_code:429}},
+  {msg:"请求过于频繁"},{message:"操作频率过高"},{msg:"请求次数已达上限"},{msg:"too many requests"}])
+  assert.throws(()=>checkResponse(value,200),/rate_limited/);
+assert.throws(()=>checkResponse({code:11001,msg:"",message:"请求频繁"},200),{source:"compass-11001"});
+assert.throws(()=>checkResponse({code:11001,msg:"请求频繁",base_resp:{status_message:"请先登录"}},200),/login required/);
+assert.throws(()=>checkResponse({code:11001,msg:"请求频繁",base_resp:{status_message:"请完成安全验证"}},200),/verification_required/);
 assert.throws(()=>checkResponse({code:5001,data:null},200),/unavailable 5001/);
 const context=new EventEmitter(),guard=watchCompassAccess(context);
 const response=(json,host="compass.jinritemai.com")=>({json,status:()=>200,request:()=>({resourceType:()=>"xhr"}),
   url:()=>"https://"+host+"/compass_api/shop/product/fixture"});
 context.emit("response",response(async()=>({code:11001}),"compass.jinritemai.com.invalid"));
 context.emit("response",response(async()=>({data:{name:"请求频繁"},code:0})));
+context.emit("response",response(async()=>({code:11001,msg:"数据不足"})));
 await guard();
 let finish;
 context.emit("response",response(()=>new Promise(resolve=>{finish=resolve})));
 const blocked=guard();
 finish({code:11001,data:null,msg:"请求过于频繁，请稍后再试"});
-await assert.rejects(blocked,{message:"doudian_rate_limited",source:"compass-11001"});
+await assert.rejects(blocked,{message:"doudian_rate_limited",source:"compass-11001",scope:"other-compass"});
+const sale=new EventEmitter(),checkSale=watchCompassAccess(sale);
+sale.emit("response",{...response(async()=>({code:11001,data:null,msg:"访问频繁"})),
+  url:()=>"https://compass.jinritemai.com/compass_api/shop/product/product/product_list?content_type=4"});
+await assert.rejects(checkSale,{message:"doudian_rate_limited",scope:"product-card-list"});
 context.emit("response",response(async()=>({code:0})));
-await assert.rejects(guard(),/rate_limited/);
-for(const [msg,expected] of [["需要验证",/verification_required/],["未登录",/login required/]]){
+context.emit("response",response(async()=>({code:11001})));
+await assert.rejects(guard(),{message:"doudian_rate_limited",source:"compass-11001"});
+for(const [msg,expected] of [["需要验证",/verification_required/],["未登录",/login required/],["无权限",/compass_permission_denied/]]){
   const ctx=new EventEmitter(),check=watchCompassAccess(ctx);
   ctx.emit("response",response(async()=>({code:7,msg})));
   await assert.rejects(check(),expected);

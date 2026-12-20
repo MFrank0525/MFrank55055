@@ -93,7 +93,7 @@ export async function inShop(shop,signal,action,{retry=false,launch=openStudyWin
       await page.locator("tr[data-row-key]").first().waitFor();
     }
     await check(page,shop);
-    const result=await action(page);
+    const result=await action(page,guard);
     await assertDoudianWorkspace(page.context());
     await guard();
     if(retry&&(result?.unavailable||result?.code!==shop.shopCode))throw Error("unconfirmed compass report");
@@ -110,10 +110,11 @@ export async function inShop(shop,signal,action,{retry=false,launch=openStudyWin
       if(e.source&&evidence?.code!=="doudian_verification_required"&&
          (e.message!=="doudian_rate_limited"||!error.message.includes("login required")))error=e;
     }
-    let reason=doudianHoldIn(error.message)??(/login required|登录|扫码/i.test(error.message)?"login required":undefined);
+    let reason=doudianHoldIn(error.message)??(error.message==="compass_permission_denied"?error.message:undefined)??(/login required|登录|扫码/i.test(error.message)?"login required":undefined);
     const compass=evidence&&evidence.code===reason?evidence.compass:error.compass;
     receipt.source=error.source??evidence?.source;
-    const prompt=signal.aborted?{}:await pickPrompt(page.context().pages(),!!compass||retry);
+    receipt.scope=error.scope;
+    const prompt=signal.aborted?{}:await pickPrompt(page.context().pages(),!!compass||reason==="compass_permission_denied"||retry);
     if(prompt.code&&(!reason||reason==="doudian_rate_limited"&&prompt.code!==reason)){
       error=Error(prompt.code);
       reason=prompt.code;

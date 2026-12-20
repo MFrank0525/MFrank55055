@@ -5,13 +5,13 @@ import {chinaDay,week,detailMatches} from "../dist/src/autolist/shop-study-rules
 export const retryDelay=15*60000;
 export function pendingReport(catalog,at,reason){
   if(!catalog?.shop||!catalog.rows.length||chinaDay(catalog.at)!==chinaDay(at)||
-      reason!=="missing-orders")throw Error("Invalid report deferral");
+      !["missing-orders","unconfirmed-card"].includes(reason))throw Error("Invalid report deferral");
   return {at,shop:catalog.shop,code:catalog.code,catalogAt:catalog.at,...week(at),unavailable:reason};
 }
 export function isPending(catalog,record){
   return !!record&&record.shop===catalog.shop&&record.code===catalog.code&&record.catalogAt===catalog.at&&
     record.from===week(catalog.at).from&&record.to===week(catalog.at).to&&
-    record.unavailable==="missing-orders";
+    ["missing-orders","unconfirmed-card"].includes(record.unavailable);
 }
 export function planRecheck(state,report,now){
   if(state.phase!=="learn"||report.code!==state.code||chinaDay(report.at)!==chinaDay(state.at))

@@ -100,7 +100,7 @@ export async function pickPrompt(pages,onCompass,observe=observeDoudianAccess){
 export function policy(reason,onCompass,retry,observed){
   // Only a response-level Compass limit with no on-screen prompt can
   // enter the one-minute retry. Visible warnings belong to the operator.
-  if(observed||[challenge,login].includes(reason))return "hold";
+  if(observed||[challenge,login,"compass_permission_denied"].includes(reason))return "hold";
   if(retry)return "hold";
   if(reason===limited)return onCompass?"cooldown":"hold";
   return "close";

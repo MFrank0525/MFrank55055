@@ -14,7 +14,7 @@ import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {LOCAL_QWEN_VISION_MODEL as model} from "../dist/src/autolist/main-image-scene-adherence-rules.js";
 import {assertLocalVisionModelAvailable,requestLocalVisionStructuredJson} from "../dist/src/autolist/local-vision-ollama-contract.js";
-import {imageUrl,validateStudy,choices,join,fit,priority,day,chinaDay} from "../dist/src/autolist/shop-study-rules.js";
+import {imageUrl,validateStudy,choices,join,fit,priority,cardEngagement,compareStudy,day,chinaDay} from "../dist/src/autolist/shop-study-rules.js";
 import {verifiedProfiles} from "../dist/src/autolist/shop-study-benefit.js";
 import {storeIndex,loadIndex} from "../dist/src/autolist/shop-study-store-action.js";
 import {root,vault,load,save,read,snapshotPath} from "./shop-study-collect.mjs";
@@ -106,19 +106,21 @@ export function reports(at=Date.now(),codeOnly){
     const compass=load(snapshotPath("compass",code,at));
     const deferred=!compass&&isPending(catalog,load(snapshotPath("pending-compass",code,at)));
     const rows=join(catalog,compass);
+    const traffic=rows.map(r=>cardEngagement(r.signals));
     return [{code,at:catalog.at,total:catalog.total,top:rows.filter(r=>r.rank).length,
       isolated:rows.filter(r=>!load(lesson(r.img))&&stillInvalid(load(rejected(r.img)))).length,
       newListed:rows.filter(r=>r.listed>=catalog.at-30*day).length,
       freshSales:rows.filter(r=>r.freshSale).length,compass:compass?.rows.length??null,
       deferred,channelGaps:compass?.gaps?.length??0,matched:rows.filter(r=>r.signals.cardOrders>0).length,details:compass?.details??0,
+      engaged:traffic.filter(r=>r.kind==="clicked").length,exposed:traffic.filter(r=>r.kind==="exposed").length,
+      trafficConflicts:traffic.filter(r=>r.conflict).length,
       naturalSearch:rows.filter(r=>r.signals.naturalSearchOrders>0).length,rows}];
   });
 }
 export function queue(rows){
   if(new Set(rows.map(r=>r.code)).size>1)throw Error("mixed shop queue");
   return rows.filter(r=>!load(lesson(r.img))&&!stillInvalid(load(rejected(r.img))))
-    .sort((a,b)=>priority(b)-priority(a)||Number(b.freshSale)-Number(a.freshSale)||Number((b.month??0)>0)-Number((a.month??0)>0)||Number(b.fresh)-Number(a.fresh)||
-      (a.rank??Infinity)-(b.rank??Infinity)||a.code.localeCompare(b.code));
+    .sort(compareStudy);
 }
 export function orderedReports(state){
   if(!state)return [];

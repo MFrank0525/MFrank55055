@@ -1,3 +1,4 @@
+import {cardMenu,openCard,onCard} from "./shop-study-card.mjs";
 import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {assertDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {checkResponse} from "./shop-study-signals.mjs";
@@ -49,7 +50,10 @@ async function verify(q,shop,w,card=true){
 async function detail(q,shop,w,store,row,signal){
   const button=q.locator("tr:visible").filter({hasText:row.id}).getByText("查看详情",{exact:true});
   await step(q,signal,"open-detail");
-  await verify(q,shop,w);
+  if(onCard(q)){
+    const text=await q.locator("body").innerText();
+    if(missingListEvidence(text,shop,w,false).length||await button.count()!==1)throw Error("unverified card detail");
+  }else await verify(q,shop,w);
   const [d]=await Promise.all([q.waitForEvent("popup",{timeout:15000}),button.click()]);
   try{
     await d.waitForLoadState("domcontentloaded",{timeout:18000});
@@ -95,7 +99,9 @@ function readRow(raw){
   const get=k=>cells[k]?.[k+"_index_values"]?.index_values?.value?.value??null;
   const cardOrders=get("pay_cnt");
   if(!listingId(id)||!cover||cardOrders!==null&&(!Number.isSafeInteger(cardOrders)||cardOrders<0))throw Error("invalid order count");
-  return {id,cover,cardOrders,cardClicks:get("product_click_ucnt"),cardShow:get("product_show_ucnt"),adCost:get("ad_costed_amt")};
+  const metric=k=>Number.isSafeInteger(get(k))&&get(k)>=0?get(k):null;
+  return {id,cover,cardOrders,cardClicks:metric("product_click_ucnt"),cardShow:metric("product_show_ucnt"),
+    cardClickCount:metric("product_click_cnt"),adCost:get("ad_costed_amt")};
 }
 
 const isCard=r=>paths(r,endpoint)&&new URL(r.url()).searchParams.get("content_type")==="4";
@@ -134,7 +140,11 @@ export async function cardView(q,shop,w,signal,guard=async()=>{}){
   return "available";
 }
 
-export async function collectCompass(p,shop,signal){
+export function keepCardRow(row){
+  return [row.cardOrders,row.cardShow,row.cardClicks,row.cardClickCount].some(n=>Number.isSafeInteger(n)&&n>=0);
+}
+
+export async function collectCompass(p,shop,signal,guard=async()=>{}){
   const at=Date.now(),w=week(at),code=shop.shopCode;
   const catalog=load(snapshotPath("catalog",code,at));
   if(!catalog||catalog.code!==code||!catalog.shop||!catalog.rows.every(r=>r.shop===catalog.shop))
@@ -145,11 +155,7 @@ export async function collectCompass(p,shop,signal){
   await q.waitForLoadState("domcontentloaded");
   await step(q,signal);
   await q.getByText(shop.watermarkText,{exact:true}).first().waitFor();
-  const menu=q.locator('[data-subway-href="/shop/commodity/product-list"]').first();
-  await menu.waitFor();
-  if(await cardView(q,shop,w,signal)==="empty")
-    return {at,code,shop:catalog.shop,...w,total:0,pages:[{page:1,count:0}],rows:[],details:0,emptyConfirmed:true};
-  const header=q.locator("th:visible").filter({hasText:"成交订单数"});
+  await guard();
   const rows=[],ids=new Set(),gaps=[];
   let total,details=0,prior=Infinity;
   const pages=[];
@@ -158,12 +164,61 @@ export async function collectCompass(p,shop,signal){
     const past=load(snapshotPath("compass",code,at-days*day));
     for(const row of past?.rows??[])if("naturalSearchOrders" in row)recent.add(row.id);
   }
+  async function channelsFor(batch){
+    // Only a matched, paid product has a channel order to attribute.
+    for(const row of reviewCandidates(batch,catalog.rows,recent)){
+      const listing=catalog.rows.find(r=>r.id===row.id);
+      if(listing.img.split("/").pop()!==row.cover)continue;
+      const rel="channel/"+w.to+"/"+code+"/"+row.id+".json";
+      const key={shop:catalog.shop,...w,id:row.id,cover:row.cover,cardOrders:row.cardOrders};
+      await guard();
+      const cached=await channelCheckpoint(key,load(rel),()=>detail(q,shop,w,catalog.shop,row,signal));
+      signal.throwIfAborted();
+      await guard();
+      save(rel,cached);
+      if(cached.unavailable){
+        gaps.push({id:row.id,reason:cached.unavailable});
+        continue;
+      }
+      details++;
+      Object.assign(row,cached.metrics);
+    }
+  }
+
+  // The independent product-card report includes links with no sales.
+  // An empty label here still needs corroboration from the product list.
+  if(onCard(q)||await cardMenu(q).count()===1){
+    try{
+      const report=await openCard(q,shop,catalog,signal,guard,true,channelsFor);
+      return {...report,details,gaps};
+    }catch(error){
+      signal.throwIfAborted();
+      await guard();
+      if(!["unconfirmed empty card view","card view not loaded"].includes(error.message))throw error;
+    }
+  }
+  const menu=q.locator('[data-subway-href="/shop/commodity/product-list"]').first();
+  await menu.waitFor();
+  try{
+    if(await cardView(q,shop,w,signal,guard)==="empty")
+      return {at,code,shop:catalog.shop,...w,total:0,pages:[{page:1,count:0}],rows:[],details:0,emptyConfirmed:true};
+  }catch(error){
+    signal.throwIfAborted();
+    await guard();
+    if(error.message!=="compass unavailable 11001")throw error;
+    await verify(q,shop,w,false);
+    return pendingReport(catalog,at,"unconfirmed-card");
+  }
+  const header=q.locator("th:visible").filter({hasText:"成交订单数"});
   for(let i=1;;i++){
     await step(q,signal,i===1?"sort-orders":"next-page");
+    await guard();
     try{await verify(q,shop,w)}catch(error){
       if(error.message!=="unverified compass orders"||i!==1)throw error;
       return pendingReport(catalog,at,"missing-orders");
     }
+    await guard();
+    signal.throwIfAborted();
     const [r]=await Promise.all([q.waitForResponse(resp=>isCard(resp)&&new URL(resp.url()).searchParams.get("sort_field")==="pay_cnt"),
       i===1?header.click():q.locator('li[title="下一页"]').click()]);
     if(!r.ok())checkResponse({},r.status());
@@ -186,25 +241,10 @@ export async function collectCompass(p,shop,signal){
       if(ids.has(row.id)||(row.cardOrders??0)>prior)throw Error("duplicate or unsorted compass listing");
       ids.add(row.id);
       prior=row.cardOrders??0;
-      if(prior>0)rows.push(row);
+      if(keepCardRow(row))rows.push(row);
     }
-    // Checkpoint each verified detail. A long shop can span multiple idle windows.
-    for(const row of reviewCandidates(batch,catalog.rows,recent)){
-      const listing=catalog.rows.find(r=>r.id===row.id);
-      if(listing.img.split("/").pop()!==row.cover)continue;
-      const rel="channel/"+w.to+"/"+code+"/"+row.id+".json";
-      const key={shop:catalog.shop,...w,id:row.id,cover:row.cover,cardOrders:row.cardOrders};
-      const cached=await channelCheckpoint(key,load(rel),()=>detail(q,shop,w,catalog.shop,row,signal));
-      signal.throwIfAborted();
-      save(rel,cached);
-      if(cached.unavailable){
-        gaps.push({id:row.id,reason:cached.unavailable});
-        continue;
-      }
-      details++;
-      Object.assign(row,cached.metrics);
-    }
-    if(!prior||ids.size===total)break;
+    await channelsFor(batch);
+    if(ids.size===total)break;
   }
   return {at,code,shop:catalog.shop,...w,total,pages,rows,details,gaps};
 }

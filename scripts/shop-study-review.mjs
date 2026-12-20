@@ -8,6 +8,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {openStudyWindow,retainedStudyWindow,pickPrompt,presentShop,waitForClear} from "./shop-study-window.mjs";
 import {assertDoudianWorkspace,observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {watchCompassAccess} from "./shop-study-signals.mjs";
+import {cardMenu,onCard,openCard} from "./shop-study-card.mjs";
 import {cardView} from "./shop-study-compass.mjs";
 import {cursor,week} from "../dist/src/autolist/shop-study-rules.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
@@ -15,7 +16,7 @@ import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {detectCurrentShopName} from "../dist/src/business/publish-from-spu/shop-switch-action.js";
 import {shopAccessNamesMatch} from "../dist/src/autolist/shop-access-audit-rules.js";
-import {root,busy,active,load,read,background,recordFailure,save} from "./shop-study-collect.mjs";
+import {root,busy,active,load,read,background,recordFailure,save,snapshotPath} from "./shop-study-collect.mjs";
 import {recoverable,acknowledgeHold,notifyHold,deliveryStatus} from "./shop-study-alert.mjs";
 
 const hold=path.join(root,"hold");
@@ -50,7 +51,7 @@ async function confirm(signal,automatic=false){
   const {context,pid,close}=retained??await openStudyWindow(signal);
   watchDoudianAccess(context);
   const guard=watchCompassAccess(context);
-  let completed=false;
+  let completed=false,observed;
   const trace=[];
   function current(){
     // Once the verified browser has closed, finish only the local receipt.
@@ -68,24 +69,24 @@ async function confirm(signal,automatic=false){
     return display;
   }
   const seen=new Set(notified?[event.reason]:[]);
-  async function blocked(reason,source,retryAfter=0){
+  async function blocked(reason,source,retryAfter=0,scope){
     if(!seen.has(reason)){
       seen.add(reason);
       fs.copyFileSync(hold,hold+"."+event.at);
-      recordFailure(state,Object.assign(Error(reason),{source,retryAfter,display:event.display}));
+      recordFailure(state,Object.assign(Error(reason),{source,scope,retryAfter,display:event.display}));
       event=read(hold);
       await reveal();
       console.log("已暂停，请在学习窗口按平台要求处理。",source);
       console.log("Feishu",await notifyHold());
     }
     if(reason==="doudian_rate_limited"){
-      if(read(hold).at===event.at)atomicWriteJson(hold,{...event,source,next:Math.max(event.next??0,retryAfter,Date.now()+900000)});
+      if(read(hold).at===event.at)atomicWriteJson(hold,{...event,source,scope,checkedAt:Date.now(),next:Math.max(event.next??0,retryAfter,Date.now()+900000)});
       throw Error("已限流，请按平台提示等待。");
     }
   }
   async function checkReport(){
     try{await guard()}catch(e){
-      if(e.source)await blocked(e.message,e.source,e.retryAfter);
+      if(e.source)await blocked(e.message,e.source,e.retryAfter,e.scope);
       throw Error("未能确认罗盘恢复，保持暂停。");
     }
   }
@@ -177,14 +178,19 @@ async function confirm(signal,automatic=false){
         await tab.waitForLoadState("domcontentloaded");
       }
       await readyCompass(tab);
-      if(["doudian_rate_limited","compass_retry_failed"].includes(event.reason)){
+      if(["doudian_rate_limited","compass_retry_failed","compass_permission_denied"].includes(event.reason)){
         try{
-          await cardView(tab,shop,week(Date.now()),signal,guard);
+          const catalog=load(snapshotPath("catalog",event.code));
+          if(catalog?.at===state.at&&(onCard(tab)||await cardMenu(tab).count()===1)){
+            observed=await openCard(tab,shop,catalog,signal,safe);
+          }else await cardView(tab,shop,week(Date.now()),signal,guard);
           await readyCompass(tab);
         }catch(e){
-          if(e.source)await blocked(e.message,e.source,e.retryAfter);
+          if(e.source)await blocked(e.message,e.source,e.retryAfter,e.scope);
           if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
-          throw Error("商品卡报表未通过核对，保持暂停。");
+          if(e.message==="compass_permission_denied"||e.message==="login required"||doudianHoldIn(e.message))throw e;
+          const stage=String(e.message).match(/^[a-z -]{1,60}$/)?.[0]??"readback";
+          throw Error("商品卡报表未通过核对，保持暂停。"+stage);
         }
       }
       await checkReport();
@@ -197,16 +203,18 @@ async function confirm(signal,automatic=false){
     if(!await close())throw Error("学习窗口仍打开，保留暂停记录。");
     completed=true;
     current();
+    if(observed)save(snapshotPath("card-recovery",event.code,observed.at),observed);
     save("recovery/"+event.at+".json",{code:event.code,phase:event.kind,at:Date.now(),verified:true,
+      ...(observed?{cardRows:observed.rows.length,cardPages:observed.pages.length}:{}),
       automatic,from:event.route?.from,steps,trace});
     fs.writeFileSync(path.join(root,"signed-in"),event.code);
     fs.renameSync(hold,hold+"."+event.at);
     return automatic?"recovered":"已核对 "+event.code+" 店，学习服务将从原断点继续。";
   }catch(err){
     const evidence=doudianEvidence(context);
-    const reason=evidence?.code??doudianHoldIn(String(err?.message))??(err.message==="login required"?"login required":null);
+    const reason=evidence?.code??doudianHoldIn(String(err?.message))??(["login required","compass_permission_denied"].includes(err.message)?err.message:null);
     if(reason&&!signal.aborted&&read(hold).at===event.at&&reason!==event.reason)
-      await blocked(reason,evidence?.source??err.source??"page-prompt",err.retryAfter);
+      await blocked(reason,evidence?.source??err.source??"page-prompt",err.retryAfter,err.scope);
     if(automatic&&reason)return "hold";
     throw err;
   }finally{if(!completed)await close(true)}

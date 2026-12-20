@@ -18,6 +18,7 @@ const types={catalog:"商品管理",compass:"电商罗盘",learn:"主图读取"}
 const reasons=new Map([
   ["doudian_verification_required","检测到安全验证信号，请在电脑上核对并按平台提示完成验证。"],
   ["doudian_rate_limited","平台提示操作频繁，请先按平台说明等待，确认限制解除后再处理。"],
+  ["compass_permission_denied","罗盘提示访问权限不足，已暂停。请在原窗口核对账号与报表权限。"],
   ["compass_retry_failed","仍未能核实原店的商品卡报表，请在电脑上核对罗盘。"],
   ["image rate limited","平台限制了图片请求，请确认限制解除后再处理。"],
   ["login required","学习专用窗口需要重新登录，请在电脑上完成登录。"]
@@ -38,7 +39,9 @@ export function messageFor(h){
   const time=new Date(h.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const retry=h.kind==="compass"&&h.compassRetry?
     (h.interrupted?"罗盘限流后，原店重试中断，已停止自动访问。":"罗盘限流后已关闭学习窗口，等待至少一分钟并在原店重试一次。"):"";
-  return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,retry+reasons.get(h.reason),
+  const report=h.kind==="compass"&&h.reason==="doudian_rate_limited"?
+    ({["product-card-list"]:"商品列表的商品卡请求受限。",["product-list"]:"商品列表请求受限。",["other-compass"]:"罗盘有接口受限，无法据此判断商品卡表格是否有数据。"}[h.scope]??""):"";
+  return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,retry+report+reasons.get(h.reason),
     displayLine(h),h.reason==="login required"&&h.display?.retained?
       "在原学习窗口扫码后保留窗口。空闲时将自动选择 "+h.code+" 店并续学。若未恢复，可在个人目录 MFrank55055-commerce 中双击「核对店铺并继续.command」。":
       "这是独立的学习窗口。请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",

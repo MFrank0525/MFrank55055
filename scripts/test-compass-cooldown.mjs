@@ -11,7 +11,7 @@ import {notifyHold,recoverable} from "./shop-study-alert.mjs";
 const base=Date.parse("2026-12-20T10:00:00+08:00");
 const state={phase:"compass",code:"06",started:base-3600000,at:base};
 const sparse={code:state.code,rows:[{cardOrders:1}],gaps:[{reason:"missing-tab"}]};
-const limited=()=>checkResponse({code:11001,data:null},200);
+const limited=()=>checkResponse({code:11001,msg:"请求频繁",data:null},200);
 const signal=new AbortController().signal;
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"shop-cooldown-"));
 const context=new EventEmitter(),guard=watchCompassAccess(context);
@@ -27,6 +27,24 @@ const mixed=new EventEmitter(),secure=watchCompassAccess(mixed);
 mixed.emit("response",{url:()=>"https://compass.jinritemai.com/compass_api/fixture",status:()=>429,
   request:()=>({resourceType:()=>"xhr"}),json:async()=>({msg:"请先完成验证"})});
 await assert.rejects(secure(),/verification_required/);
+const events=new EventEmitter(),watch=watchCompassAccess(events);
+const emit=(status,payload,after)=>events.emit("response",{
+  url:()=>"https://compass.jinritemai.com/compass_api/fixture",request:()=>({resourceType:()=>"fetch"}),
+  status:()=>status,headers:()=>({"retry-after":after}),json:async()=>payload});
+emit(200,{code:11001,msg:"暂无数据"},"180");
+emit(503,{code:11001},"invalid");
+await watch();
+emit(503,{},"180");
+await assert.rejects(watch(),error=>error.message==="doudian_rate_limited"&&error.retryAfter>=deadline);
+emit(200,{code:11001,msg:"无成交"});
+emit(200,{code:0});
+await assert.rejects(watch(),error=>error.message==="doudian_rate_limited"&&error.retryAfter>=deadline);
+emit(403,{code:11001,msg:"没有权限"});
+await assert.rejects(watch(),/compass_permission_denied/);
+emit(401,{msg:"登录失效"});
+await assert.rejects(watch(),/login required/);
+emit(401,{msg:"需要完成验证"});
+await assert.rejects(watch(),/verification_required/);
 
 let t=base;
 function fixture(){
@@ -48,6 +66,14 @@ try{
     assert.equal(visits,2);
     assert.equal(compassRetry(opts.dir),undefined);
     assert.equal(await notifyHold(opts.dir,()=>assert.fail()),"none");
+  }
+  for(const [payload,reason] of [[{code:11001},/compass unavailable 11001/],[{code:11001,msg:"无权限"},/compass_permission_denied/]]){
+    const opts=fixture();
+    let attempts=0;
+    await assert.rejects(visitCompass(state,signal,()=>{attempts++;checkResponse(payload,200)},opts),reason);
+    assert.equal(attempts,1);
+    assert.equal(compassRetry(opts.dir),undefined);
+    assert.equal(t,base);
   }
   for(const error of [Error("login required"),Error("doudian_verification_required"),Error("timeout"),
       Object.assign(Error("doudian_rate_limited"),{compass:false})]){

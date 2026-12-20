@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import {parseCardPage,cardReport,fromCardCache,readCard,canRevisit} from "./shop-study-card.mjs";
+import {week} from "../dist/src/autolist/shop-study-rules.js";
+const {keepCardRow}=await import("./shop-study-compass.mjs");
+assert.ok(keepCardRow({cardOrders:0,cardShow:155,cardClicks:0}));
+assert.ok(keepCardRow({cardOrders:null,cardClicks:1}));
+assert.ok(keepCardRow({cardOrders:null,cardClickCount:2}));
+assert.ok(keepCardRow({cardOrders:0,cardShow:0,cardClicks:0}));
+assert.ok(!keepCardRow({cardOrders:null,cardClicks:null}));
+const now=Date.now(),period=week(now),shop={shopCode:"09",watermarkText:"测试专营店"};
+const id="9000000000000000009",other="9000000000000000002";
+const catalog={at:now,code:"09",shop:"s",rows:[{id,img:"https://img/cover",shop:"s"}]};
+const view={shop:true,period:true,active:1,total:2,headers:["商品信息","商品卡成交订单数","商品卡曝光人数","商品卡点击人数","商品卡点击率(人数)"],
+  data:[{id,cover:"cover",cells:["","0\n-","1,250\n持平","10\n20%","0.80%\n-"]}]};
+const first=parseCardPage(view,1);
+const only=parseCardPage({...view,active:null,total:null,noPager:true},1);
+const visible=cardReport([only],catalog,now);
+assert.equal(visible.visibleOnly,true);
+assert.equal(visible.total,null);
+assert.equal(visible.rows.length,1);
+assert.ok(fromCardCache(visible,catalog,now));
+assert.ok(!fromCardCache({...visible,visibleOnly:false},catalog,now));
+assert.deepEqual(first.rows,[{id,cover:"cover",cardOrders:0,cardShow:1250,cardClicks:10,cardClickCount:null}]);
+const second={...view,active:2,data:[{id:other,cover:"two",cells:["","-","100","0","0%"]}]};
+const pages=[first,parseCardPage(second,2)];
+const report=cardReport(pages,catalog,now);
+assert.equal(report.rows.length,2);
+assert.equal(report.rows[1].cardOrders,null);
+assert.equal(report.rows[1].cardClicks,0);
+assert.equal(report.details,0);
+assert.equal(report.shop,catalog.shop);
+assert.ok(fromCardCache(report,catalog,now));
+for(const change of [{catalogAt:0},{code:"10"},{to:"wrong"},{shop:"other"},{total:3}])assert.ok(!fromCardCache({...report,...change},catalog,now));
+for(const change of [{active:2},{shop:false},{period:false},{total:0},{data:[]},{headers:[...view.headers,"商品卡点击人数"]}])
+  assert.throws(()=>parseCardPage({...view,...change},1));
+assert.throws(()=>cardReport([first],catalog,now));
+assert.throws(()=>cardReport([first,{...first,page:2}],catalog,now));
+assert.throws(()=>cardReport(pages,{...catalog,rows:[]},now));
+assert.throws(()=>cardReport(pages,{...catalog,rows:[{id,shop:"s",img:"changed"}]},now));
+for(const msg of ["login required","doudian_rate_limited","compass_permission_denied","doudian_verification_required","wrong page","stale shop","compass unavailable 11001"]){
+  assert.ok(!canRevisit(Error(msg)));
+}
+assert.ok(canRevisit(Error("card view not loaded")));
+let actions=0,checks=0;
+const q={url:()=>"https://compass.jinritemai.com/shop/merchandise-traffic",context:()=>({pages:()=>[]})};
+const io={read:async()=>actions?second:view,wait:async()=>{},next:async()=>{actions++}};
+const result=await readCard(q,shop,catalog,new AbortController().signal,async()=>{checks++},io);
+assert.equal(result.total,2);
+assert.equal(actions,1);
+assert.ok(checks>=3);
+actions=0;
+await assert.rejects(readCard(q,shop,catalog,new AbortController().signal,async()=>{throw Error("doudian_rate_limited")},io),/rate_limited/);
+assert.equal(actions,0);
+console.log("Verified product card people, same-week pagination, cover matching and sparse orders passed");
