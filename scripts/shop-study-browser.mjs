@@ -1,3 +1,4 @@
+import {authenticatedChooser,restoreTarget} from "./shop-study-target.mjs";
 import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
 import {watchCompassAccess} from "./shop-study-signals.mjs";
 import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
@@ -39,7 +40,7 @@ async function isolated(signal,trace,launch=openStudyWindow){
       trace.push(wait);
       await guard();
       await assertDoudianAccess(tab);
-      if(tab.url().includes("/login"))throw Error("login required");
+      if(new URL(tab.url()).pathname.includes("/login")&&!await authenticatedChooser(tab))throw Error("login required");
     });
     return {page,pid,close,guard,retain};
   }catch(e){await close();throw e}
@@ -66,7 +67,19 @@ export async function inShop(shop,signal,action,{retry=false,launch=openStudyWin
     await waitForAnalysis(page,"open-catalog");
     await page.goto(url,{waitUntil:"domcontentloaded"});
     await assertDoudianAccess(page);
-    if(page.url().includes("/login/"))throw Error("login required");
+    if(new URL(page.url()).pathname.includes("/login")){
+      // A signed-in selector may keep the login URL. Never visit an arbitrary
+      // first shop or run catalog actions while a real login screen is present.
+      await waitForAnalysis(page,"check-login");
+      if(new URL(page.url()).pathname.includes("/login")){
+        if(!await authenticatedChooser(page)||!await restoreTarget(page,shop,signal,{guard:async()=>{
+          await assertDoudianWorkspace(page.context());
+          await guard();
+        }}))throw Error("login required");
+        await waitForAnalysis(page,"confirm-shop");
+        await page.goto(url,{waitUntil:"domcontentloaded"});
+      }
+    }
     await page.locator("tr[data-row-key]").first().waitFor({timeout:18000}).catch(async e=>{
       await assertDoudianAccess(page);
       if(page.url().includes("/login"))throw Error("login required");

@@ -39,7 +39,9 @@ export function messageFor(h){
   const retry=h.kind==="compass"&&h.compassRetry?
     (h.interrupted?"罗盘限流后，原店重试中断，已停止自动访问。":"罗盘限流后已关闭学习窗口，等待至少一分钟并在原店重试一次。"):"";
   return ["抖店主图学习已暂停",h.code+" 店 · "+types[h.kind]+" · "+time,retry+reasons.get(h.reason),
-    displayLine(h),"这是独立的学习窗口。请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
+    displayLine(h),h.reason==="login required"&&h.display?.retained?
+      "在原学习窗口扫码后保留窗口。空闲时将自动选择 "+h.code+" 店并续学。若未恢复，可在个人目录 MFrank55055-commerce 中双击「核对店铺并继续.command」。":
+      "这是独立的学习窗口。请在 Mac 个人目录的 MFrank55055-commerce 文件夹中双击「核对店铺并继续.command」。",
     "保留当前店序。完成后系统会核对同一家店。不要在飞书发送验证码或密码。"].join("\n");
 }
 export function recoverable(h,state,now=Date.now()){

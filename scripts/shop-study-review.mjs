@@ -1,15 +1,17 @@
-// Explicit user recovery only. No credentials, captcha answers or store switches.
+// Login is always manual. After sign-in only the checkpoint's shop may be selected.
+import {restoreTarget} from "./shop-study-target.mjs";
+import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {openStudyWindow,retainedStudyWindow,pickPrompt,presentShop,waitForClear} from "./shop-study-window.mjs";
-import {observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
+import {assertDoudianWorkspace,observeDoudianAccess,doudianEvidence,watchDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
 import {watchCompassAccess} from "./shop-study-signals.mjs";
 import {cardView} from "./shop-study-compass.mjs";
-import {week} from "../dist/src/autolist/shop-study-rules.js";
+import {cursor,week} from "../dist/src/autolist/shop-study-rules.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
-import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
+import {markAnalysis,waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {detectCurrentShopName} from "../dist/src/business/publish-from-spu/shop-switch-action.js";
 import {shopAccessNamesMatch} from "../dist/src/autolist/shop-access-audit-rules.js";
@@ -27,20 +29,36 @@ export function installReview(){
   fs.writeFileSync(file,script,{mode:0o700});
   fs.chmodSync(file,0o700);
 }
-async function confirm(signal){
-  if(!fs.existsSync(hold))return "没有待核对的学习任务。";
+export function autoEligible(event,state){
+  if(event?.reason!=="login required"||!event.display?.retained||!Number.isSafeInteger(event.display.pid)||
+    event.display.pid<2||!state||!recoverable(event,state))return false;
+  try{return cursor(state,Date.now()).code===event.code}catch{return false}
+}
+
+async function confirm(signal,automatic=false){
+  if(!fs.existsSync(hold))return automatic?"hold":"没有待核对的学习任务。";
   let event=read(hold);
   const state=load("sequence.json");
-  if(!state||!recoverable(event,state))throw Error("当前店铺与暂停记录不符，或仍在限流等待期内。");
+  if(automatic&&!autoEligible(event,state))return "hold";
+  if(!state||cursor(state,Date.now()).code!==event.code||!recoverable(event,state))throw Error("当前店铺与暂停记录不符，或仍在限流等待期内。");
   const shop=SHOP_SPECS.find(s=>s.shopCode===event.code);
   if(!shop)throw Error("未知店铺");
   const notified=deliveryStatus()?.status==="sent";
-  acknowledgeHold(event);
+  if(!automatic)acknowledgeHold(event);
   const retained=await retainedStudyWindow(event);
+  if(!retained&&automatic)return "hold";
   const {context,pid,close}=retained??await openStudyWindow(signal);
   watchDoudianAccess(context);
   const guard=watchCompassAccess(context);
   let completed=false;
+  const trace=[];
+  function current(){
+    // Once the verified browser has closed, finish only the local receipt.
+    if(!completed)signal.throwIfAborted();
+    const now=read(hold);
+    if((!completed&&busy())||now.at!==event.at||now.kind!==event.kind||now.code!==event.code||now.reason!==event.reason||
+       JSON.stringify(load("sequence.json"))!==JSON.stringify(state))throw Error("学习断点变更或生产占用");
+  }
   async function reveal(){
     const prompt=await pickPrompt(context.pages(),event.kind==="compass");
     const display=await presentShop(prompt,pid,signal);
@@ -71,68 +89,98 @@ async function confirm(signal){
       throw Error("未能确认罗盘恢复，保持暂停。");
     }
   }
-  async function ready(page,compass){
+  async function readyCompass(page){
     let confirmed=0;
-    while(!signal.aborted&&!page.isClosed()){
+    for(let attempt=0;attempt<8&&!signal.aborted&&!page.isClosed();attempt++){
       await waitForAnalysis(page);
       signal.throwIfAborted();
-      if(compass)await checkReport();
+      await checkReport();
       if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
       const probe=await observeDoudianAccess(page).catch(()=>null);
       if(!probe){confirmed=0;continue}
       if(probe.code){
         confirmed=0;
         await blocked(probe.code,probe.source);
-        continue;
+        throw Error(probe.code);
       }
       const url=new URL(page.url());
       if(url.pathname.includes("/login")){
         confirmed=0;
         await blocked("login required","login-page");
-        continue;
+        throw Error("login required");
       }
-      const ok=compass?url.origin==="https://compass.jinritemai.com"&&url.pathname.startsWith("/shop")&&
+      const ok=url.origin==="https://compass.jinritemai.com"&&url.pathname.startsWith("/shop")&&
         await page.getByText(shop.watermarkText,{exact:true}).first().isVisible()&&
-        await page.locator('[data-subway-href="/shop/commodity/product-list"]').count()>0:
-        url.origin==="https://fxg.jinritemai.com"&&url.pathname.startsWith("/ffa/")&&
-        shopAccessNamesMatch(await detectCurrentShopName(page).catch(()=>""),shop.watermarkText)&&
-        await page.locator('[aria-label="电商罗盘"]').first().isVisible();
+        await page.locator('[data-subway-href="/shop/commodity/product-list"]').count()>0;
       confirmed=ok?confirmed+1:0;
       if(confirmed>=2)return;
     }
     throw Error("未确认原店，保持暂停。");
   }
   try{
-    console.log("核对 "+event.code+" 店，请留意学习窗口。若需要，请手动处理验证或选择原店。");
-    if(retained){
+    if(!automatic)console.log("核对 "+event.code+" 店。登录后将自动选择断点对应的店铺。");
+    if(retained&&!automatic){
       await reveal();
       await waitForClear(context,signal);
     }
-    let page=context.pages().find(p=>p.url().startsWith("https://fxg.jinritemai.com/"));
+    const seller=p=>p.url().startsWith("https://fxg.jinritemai.com/");
+    const sellers=context.pages().filter(seller);
+    if(sellers.length>1)return automatic?"hold":"学习窗口有多个店铺页面，已保留断点。";
+    let page=sellers[0];
     if(!page){
-      if(retained)throw Error("未找到原店铺页面，请先在学习窗口内恢复原店。");
+      if(automatic)return "hold";
+      if(retained)throw Error("未找到学习窗口内的店铺页面，已保留断点。");
       page=context.pages()[0];
       await waitForAnalysis(page);
       signal.throwIfAborted();
       await page.goto(entry,{waitUntil:"domcontentloaded",timeout:30000});
       await reveal();
+      await waitForClear(context,signal);
     }
-    await ready(page,false);
+    const safe=async()=>{
+      current();
+      if(context.pages().filter(seller).length!==1||!seller(page)||context.pages().some(p=>!seller(p)&&
+        !p.url().startsWith("https://compass.jinritemai.com/")&&p.url()!=="about:blank"))throw Error("学习窗口已变化");
+      await assertDoudianWorkspace(context);
+      await guard();
+      const prompt=await pickPrompt(context.pages(),event.kind==="compass");
+      if(prompt.code)throw Error(prompt.code);
+      current();
+    };
+    markAnalysis(page,async(_tab,timing)=>{current();trace.push(timing)});
+    const steps=[...(event.route?.steps??[])];
+    const verified=await restoreTarget(page,shop,signal,{guard:safe,steps,record:(step,from)=>{
+      current();
+      event={...event,route:{from:event.route?.from??from,steps,at:Date.now()}};
+      atomicWriteJson(hold,event);
+    }});
+    if(!verified)return automatic?"hold":"尚未核实目标店，保留原窗口和断点。";
+    await safe();
     if(event.kind==="compass"){
       signal.throwIfAborted();
-      let tab=context.pages().find(p=>p.url().startsWith("https://compass.jinritemai.com/shop"));
+      const tabs=context.pages().filter(p=>p.url().startsWith("https://compass.jinritemai.com/shop"));
+      if(tabs.length>1)return automatic?"hold":"有多个罗盘页面，等待确认原店。";
+      let tab=tabs[0];
       if(!tab){
+        if(steps.includes("compass"))return automatic?"hold":"等待核对原罗盘页面。";
         await waitForAnalysis(page,"recovery-compass");
-        signal.throwIfAborted();
+        await safe();
+        if(!shopAccessNamesMatch(await detectCurrentShopName(page),shop.watermarkText))throw Error("原店已变化");
+        const entry=page.locator('[aria-label="电商罗盘"]').filter({visible:true});
+        if(await entry.count()!==1)throw Error("无法确认罗盘入口");
+        current();
+        steps.push("compass");
+        event={...event,route:{...event.route,steps,at:Date.now()}};
+        atomicWriteJson(hold,event);
         [tab]=await Promise.all([page.waitForEvent("popup",{timeout:20000}),
-          page.locator('[aria-label="电商罗盘"]').first().click({timeout:15000})]);
+          entry.click({timeout:15000})]);
         await tab.waitForLoadState("domcontentloaded");
       }
-      await ready(tab,true);
+      await readyCompass(tab);
       if(["doudian_rate_limited","compass_retry_failed"].includes(event.reason)){
         try{
           await cardView(tab,shop,week(Date.now()),signal,guard);
-          await ready(tab,true);
+          await readyCompass(tab);
         }catch(e){
           if(e.source)await blocked(e.message,e.source,e.retryAfter);
           if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
@@ -143,14 +191,31 @@ async function confirm(signal){
     }
     signal.throwIfAborted();
     if(doudianEvidence(context)?.code==="doudian_rate_limited")await blocked("doudian_rate_limited","http-429");
-    if(read(hold).at!==event.at||load("sequence.json")?.code!==event.code)throw Error("暂停记录已变更");
+    await safe();
+    if(!shopAccessNamesMatch(await detectCurrentShopName(page),shop.watermarkText))throw Error("原店已变化");
+    current();
     if(!await close())throw Error("学习窗口仍打开，保留暂停记录。");
     completed=true;
-    save("recovery/"+event.at+".json",{code:event.code,phase:event.kind,at:Date.now(),verified:true});
+    current();
+    save("recovery/"+event.at+".json",{code:event.code,phase:event.kind,at:Date.now(),verified:true,
+      automatic,from:event.route?.from,steps,trace});
     fs.writeFileSync(path.join(root,"signed-in"),event.code);
     fs.renameSync(hold,hold+"."+event.at);
-    return "已核对 "+event.code+" 店，学习服务将从原断点继续。";
+    return automatic?"recovered":"已核对 "+event.code+" 店，学习服务将从原断点继续。";
+  }catch(err){
+    const evidence=doudianEvidence(context);
+    const reason=evidence?.code??doudianHoldIn(String(err?.message))??(err.message==="login required"?"login required":null);
+    if(reason&&!signal.aborted&&read(hold).at===event.at&&reason!==event.reason)
+      await blocked(reason,evidence?.source??err.source??"page-prompt",err.retryAfter);
+    if(automatic&&reason)return "hold";
+    throw err;
   }finally{if(!completed)await close(true)}
+}
+
+export async function resumeLogin(){
+  if(!fs.existsSync(hold)||!autoEligible(read(hold),load("sequence.json")))return "hold";
+  try{return await background(signal=>confirm(signal,true),100000)}
+  catch{console.warn("Login readback deferred. Check the original study window.");return "hold"}
 }
 
 export async function review(){

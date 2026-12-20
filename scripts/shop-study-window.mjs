@@ -7,6 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
 import {resolveBrowserExecutable,verifiedListener} from "../dist/src/browser/launch.js";
 import {observeDoudianAccess} from "../dist/src/browser/doudian-access-action.js";
+import {authenticatedChooser} from "./shop-study-target.mjs";
 import {waitForAnalysis} from "../dist/src/browser/analysis-pace.js";
 
 const profile=path.resolve("data/shop-study-profile");
@@ -89,7 +90,7 @@ export async function pickPrompt(pages,onCompass,observe=observeDoudianAccess){
   for(const p of available){
     let probe;
     try{probe=await observe(p)}catch{probe={}}
-    const code=probe.code??(new URL(p.url()).pathname.includes("/login")?login:undefined);
+    const code=probe.code??(new URL(p.url()).pathname.includes("/login")&&!await authenticatedChooser(p)?login:undefined);
     const visible=!!code&&probe.source!=="unconfirmed-element";
     const score=(code===challenge?30:code===login?20:code===limited?10:0)+Number(visible)*2+Number(compass(p)===onCompass);
     if(!best||score>best.score)best={page:p,code,visible,score};

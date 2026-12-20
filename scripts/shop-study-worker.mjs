@@ -95,6 +95,8 @@ export async function studyTick({short=false,readShop=captureStore}={}){
   if(active())return "busy";
   if(fs.existsSync(path.join(root,"hold"))){
     await relay();
+    if(!short&&!busy()&&fs.existsSync(path.join(root,"hold"))&&read(path.join(root,"hold")).reason==="login required")
+      return (await import("./shop-study-review.mjs")).resumeLogin();
     return "hold";
   }
   return background(async signal=>{
