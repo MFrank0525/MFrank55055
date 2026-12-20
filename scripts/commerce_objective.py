@@ -2,10 +2,11 @@
 from collections import Counter
 
 
-def prompt_ids(product, headings, questions, encode, repeat=False):
+def prompt_ids(product, headings, questions, encode, repeat=False, *, full=False):
     # Put the product after the option bank so later slots still see the same item nearby.
     text = "给定商品和候选项，预测店铺主图的设计。每项选一个字母。\n" + "\n".join(questions)
-    ids = encode(text + "\n商品名称：" + product[:72] + "\n该商品主图")
+    name = product if full else product[:72]
+    ids = encode(text + "\n商品名称：" + name + "\n该商品主图")
     ends = []
     for heading in headings:
         short = "「" + product[:16] + "」" if repeat else ""
@@ -43,9 +44,14 @@ def ranking_loss(mx, a, b, left, right, mask):
     return mx.logaddexp(0.0, other - own) * mask
 
 
-def balance(rows):
+def balance(rows, class_focus=None):
     groups = Counter(row["group"] for row in rows)
     labels = [Counter(items) for items in zip(*(row["y"] for row in rows))]
+    if class_focus is not None and (not isinstance(class_focus, list) or len(class_focus) != len(labels) or
+            any(not isinstance(row, list) or len(row) <= max(counts) or len(row) > 8 or
+                any(type(v) not in (float, int) or not 1 <= v <= 1.5 for v in row)
+                for row, counts in zip(class_focus, labels))):
+        raise ValueError("Invalid class weights")
     result = []
     for row in rows:
         strength = float(row["weight"])
@@ -65,6 +71,8 @@ def balance(rows):
             factor = (max(counts.values()) / counts[value]) ** 0.25
             # The same error cannot stack two bonuses. No teacher-supplied labels.
             bonus = 1.5 if i in verified else 1.3 if i in revisit else 1.0
+            if class_focus is not None:
+                bonus = max(bonus, class_focus[i][value])
             factors.append(min(3.0, strength * min(factor, 1.5) * bonus))
         result.append(factors)
     return result

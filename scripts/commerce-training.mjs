@@ -13,6 +13,8 @@ import {orderedReports} from "./shop-study-learn.mjs";
 import {reviewDeployment} from "./commerce-deployment.mjs";
 import {liveUse} from "./commerce-clearance.mjs";
 import {trusted} from "./commerce-self-check.mjs";
+import {trainingFocus} from "./commerce-classes.mjs";
+import {workEvidence} from "./commerce-progress.mjs";
 import {planPractice} from "./commerce-practice.mjs";
 import {pastQuestions,scorePast,trainingRecall} from "./commerce-teacher-rules.mjs";
 import {correctionPlan,correctionScore} from "./commerce-teacher.mjs";
@@ -20,7 +22,7 @@ import {planTraining,partitionHistory,cohorts,expirePerformance,refreshEvidence}
 import {checkTensors} from "./commerce-tensor-audit.mjs";
 import {inventory,receipt} from "./commerce-audit.mjs";
 import {protect,ensureWeights} from "./shop-study-backup.mjs";
-import {makeSet,needsTraining,evaluate,fields,base,schema} from "./commerce-training-rules.mjs";
+import {makeSet,needsTraining,evaluate,fields,base,schema,hasRecall} from "./commerce-training-rules.mjs";
 
 const home=path.dirname(library);
 export const store=path.join(home,"commerce");
@@ -139,7 +141,10 @@ export async function trainOne(signal,{offline=false}={}){
   const batches=historyBatches();
   const registry=partitionHistory(batches);
   const normal=planTraining(full,prior,registry);
-  const why=needsTraining(normal,previous,prior?.train);
+  const standard=needsTraining(normal,previous,prior?.train);
+  // A sufficiently large improvement in recent sales evidence deserves a fresh
+  // run even if the number of available images has barely changed.
+  const why=standard==="waiting-new-samples"&&workEvidence(normal,batches).commercial>=3?"ready":standard;
   const lesson=correctionPlan(batches,full.train.filter(r=>!registry.conflicts("train",r)));
   const exercise=planPractice({data:normal,full,registry,batches,prior,previous,reason:why,offline,lesson,
     reviewing:!!(quality.archive?.waiting||quality.second?.waiting)});
@@ -147,6 +152,11 @@ export async function trainOne(signal,{offline=false}={}){
   if(!exercise&&why!=="ready"){
     save("training/pending.json",{...brief(data),status:why});
     return why;
+  }
+  const evidence=workEvidence(data,batches);
+  if(evidence.reason==="insufficient-change"||batches.some(b=>b.key===data.key)){
+    save("training/pending.json",{...brief(data),status:"insufficient-change",evidence});
+    return "insufficient-change";
   }
   if(previous.failedKey===data.key&&previous.retryAt>Date.now())return "backoff";
   const folder=folderFor(data.key);
@@ -158,8 +168,12 @@ export async function trainOne(signal,{offline=false}={}){
   const focus=previous.nextFocus??Object.keys(fields).map(()=>1);
   const history=pastQuestions(batches);
   const settings={parent,focus,...(history.products.length?{priorProducts:history.products}:{})};
-  if(data.readout==="product-readout-v2")settings.recall=trainingRecall(data,history);
-  save("training/pending.json",{...brief(data),status:"training",at});
+  if(hasRecall(data.readout))settings.recall=trainingRecall(data,history);
+  if(prior?.readout===data.readout&&previous.diagnostics?.trainAnswers?.length){
+    settings.classSource=prior.key;
+    settings.classFocus=trainingFocus(prior.train,previous.diagnostics.trainAnswers,fields);
+  }
+  save("training/pending.json",{...brief(data),status:"training",at,evidence});
   const {writeReport}=await import("./commerce-report.mjs");
   writeReport();
   try{
@@ -174,7 +188,7 @@ export async function trainOne(signal,{offline=false}={}){
     await runPython("replay",folder,signal);
     const {r,checks}=verifyReplay(data,folder);
     const deployment=reviewDeployment(accepted,{key:data.key,adapter:r.adapter,checks},origin,data,r);
-    const result={...brief(data),at,finished:Date.now(),base,schema,adapter:r.adapter,initial:r.initial,final:r.final,
+    const result={...brief(data),at,finished:Date.now(),base,schema,evidence,adapter:r.adapter,initial:r.initial,final:r.final,
       total:r.total,changed:r.changed,delta:r.delta,effective:r.effective,logitDelta:r.logitDelta,
       head:r.head?.sha,headParameters:r.head?.parameters,steps:r.steps,contrasts:r.contrasts,before:r.before,after:r.after,checked:data.holdout.length,checks,cohorts:cohorts(data,r),
       parent,focus,diagnostics:r.diagnostics,correction:correctionScore(data,r.diagnostics?.trainAnswers),

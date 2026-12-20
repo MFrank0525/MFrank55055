@@ -56,6 +56,7 @@ export function decodeReply(text,ticket){
 }
 
 const services={withTab,inspect,submit,restoreTopic,now:Date.now};
+const unsentPair=j=>j.kind==="scene-pair"&&j.phase==="ready"&&!j.attempted;
 const known=new Set(["platform-hold","wrong-topic","browser-unavailable","expected-one-project-tab",
   "login-or-editor","draft-changed","page-changed","timeout","invalid-reply","manual-interruption","local-job",
   "not-production","missing-receipt","topic-changed","invalid-binding","not-ready","draft-present"]);
@@ -90,7 +91,9 @@ export async function webTick(root,io=services,signal){
     const held=jobs.filter(j=>j.phase==="held"),waiting=jobs.filter(j=>j.phase==="waiting");
     const recovering=held.length===1&&!waiting.length&&recoverableBallot(held[0],io.now());
     if((held.length&&!recovering)||waiting.length>1)return "held";
-    const job=held[0]??waiting[0]??jobs.find(j=>j.phase==="ready");
+    // An unsent practice ballot never owns the conversation. A submitted
+    // question or any hold always keeps its place, including during backoff.
+    const job=held[0]??waiting[0]??jobs.find(j=>j.phase==="ready"&&!unsentPair(j))??jobs.find(unsentPair);
     if(!job)return "idle";
     if(job.retryAt && job.retryAt>io.now())return "backoff";
     const save=changes=>{
@@ -103,7 +106,8 @@ export async function webTick(root,io=services,signal){
       if(!url)return "unbound";
       if(job.topic && job.topic!==digest(url))throw Error("topic-changed");
       const special=job.kind==="commerce"?
-        await (io.specialty??(await import("./commerce-teacher.mjs")).specialty)(job,root):null;
+        await (io.specialty??(await import("./commerce-teacher.mjs")).specialty)(job,root):
+        job.kind==="scene-pair"?await (io.scenePair??(await import("./commerce-scene-review.mjs")).sceneQuestion)(job,root):null;
       if(!special&&webQuestionKey(loadCase(root,job.caseId))!==job.key)throw Error("local-job");
       const {prompt,ticket}=special??teacherRequest(root,job.caseId);
       if(job.ticket && job.ticket!==ticket)throw Error("local-job");
@@ -160,10 +164,21 @@ export async function webTick(root,io=services,signal){
         }
         if(io.now()-job.observed<5000)return "settling";
         if(special){
-          const receipt=special.receive(state.replyText??state.last,{at:io.now(),topic:job.topic,attempted:job.attempted,
-            observed:job.observed,timing:job.timing?.filter(t=>t.at<=job.attempted),reply:hash});
+          const text=state.replyText??state.last;
+          let receipt;
+          try{
+            receipt=special.receive(text,{at:io.now(),topic:job.topic,attempted:job.attempted,
+              observed:job.observed,timing:job.timing?.filter(t=>t.at<=job.attempted),reply:hash});
+          }catch(error){
+            if(job.kind!=="scene-pair"||error.message!=="invalid-reply")throw error;
+            receipt=null;
+          }
           if(receipt===null){
-            save({phase:"rejected",reason:"invalid-structure",finished:io.now(),format:ballotShape(state.replyText??state.last)});
+            // Only a stable choice-only ballot bearing this exact ticket can
+            // be quarantined. Never dismiss unrelated text or platform notices.
+            if(job.kind==="scene-pair"&&!(await import("./commerce-teacher.mjs")).malformedBallot(text,ticket))
+              throw Error("invalid-reply");
+            save({phase:"rejected",reason:"invalid-structure",finished:io.now(),format:ballotShape(text)});
             return "rejected";
           }
           save({phase:"received",reason:null,receipt});
@@ -182,7 +197,7 @@ export async function webTick(root,io=services,signal){
       // whose acknowledgement is unknown must stay behind the manual hold.
       if (!attached && error.message==="browser-unavailable" &&
           ((!job.attempted && job.phase==="ready") || (job.attempted && job.phase==="waiting")) &&
-          ((job.connectionFailures??0)<3||job.kind==="commerce"&&!job.attempted&&job.phase==="ready")) {
+          ((job.connectionFailures??0)<3||unsentPair(job)||job.kind==="commerce"&&!job.attempted&&job.phase==="ready")) {
         // Without a browser connection there was no page action. Do not automatically
         // recover a platform notice, uncertain submission, login failure or changed chat.
         const connectionFailures=Math.min(4,(job.connectionFailures??0)+1);

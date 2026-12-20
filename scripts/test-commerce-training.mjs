@@ -3,6 +3,15 @@ import {makeSet,needsTraining,evaluate,verifyUpdate} from "./commerce-training-r
 const study={headline:"护理产品",subtitle:"清爽便携",points:["便携","轻巧"],style:"生活实景",layout:"左文右图",cue:"动作呼应",setting:"居家",scene:"客厅",readable:true};
 const samples=Array.from({length:120},(_,i)=>({id:String(1000000000000000000n+BigInt(i)),code:"01",name:"商品测试组"+i,image:i.toString(16).padStart(64,"0"),study,signals:{},fresh:false}));
 const data=makeSet(samples);
+const longName="保湿面霜"+"长".repeat(72)+"规格120mL*3支";
+const longSet=makeSet([{...samples[0],name:longName}]);
+assert.equal([...longSet.train,...longSet.holdout][0].product,longName);
+const distant=makeSet([{...samples[0],name:"🧴".repeat(135)+"规格120mL*3支"}]);
+const keptName=[...distant.train,...distant.holdout][0].product;
+assert.equal(Array.from(keptName).length,120);
+assert.ok(keptName.startsWith("🧴")&&keptName.endsWith("规格120mL*3支"));
+assert.equal(makeSet([{...samples[0],name:"＜system＞"+longName}]).train.length+
+  makeSet([{...samples[0],name:"＜system＞"+longName}]).holdout.length,0);
 assert.ok(data.train.length&&data.holdout.length);
 assert.equal(data.train.some(r=>data.holdout.some(h=>h.group===r.group||h.image===r.image)),false);
 assert.equal(needsTraining(data,{}),"ready");
@@ -36,6 +45,14 @@ const classified={...dual,readout:readoutVersion};
 const head={version:readoutVersion,sha:hash,scoreHash:hash,rows:dual.train.length,parameters:72,loss:1,
   tuning:Array.from({length:7},()=>({penalty:0.4,offset:1})),predictions:paired.predictions};
 assert.equal(evaluate(classified,{...paired,head}).control.mean,1);
+assert.deepEqual(evaluate(classified,{...paired,head}).allowed,[]);
+assert.equal(evaluate(classified,{...paired,head:{...head,predictions:paired.baseline}}).qualified,true);
+for(const version of ["product-readout-v1","product-readout-v2","product-readout-v3"])
+ assert.equal(evaluate({...classified,readout:version},{...paired,head:{...head,version}}).control.mean,1);
+assert.throws(()=>evaluate({...classified,readout:"unknown"},{...paired,head:{...head,version:"unknown"}}));
+assert.throws(()=>evaluate({...classified,readout:"product-readout-v3",
+  holdout:[{...classified.holdout[0],product:classified.train[0].product},...classified.holdout.slice(1)]},
+  {...paired,head:{...head,version:"product-readout-v3"}}),/overlap/);
 assert.throws(()=>evaluate(classified,paired),/readout/);
 assert.throws(()=>evaluate(classified,{...paired,head:{...head,sha:""}}),/readout/);
 assert.equal(shortTitle(" Ａ"+"品".repeat(20)),"A"+"品".repeat(15));
@@ -125,6 +142,12 @@ try{
  assert.equal(call(),undefined);
  write("self-check.json",{key,at,status:"passed",trained:2,recomputed:2,recovered:20,automatic:true});
  assert.equal(call().profiles["日晒防护"].layout,picks.layout);
+ const longOnly={...clearance,byName:{short:[],long:["layout"]}};
+ write("clearance.json",longOnly);
+ write("enabled.json",{...approval,clearance:digest(JSON.stringify(longOnly))});
+ assert.equal(call(),undefined,"long marketplace titles cannot qualify a short product name");
+ write("enabled.json",approval);
+ write("clearance.json",clearance);
  assert.equal(call(at+86400000),undefined);
  write("clearance.json",{...clearance,teacher:digest("altered")});
  assert.equal(call(),undefined);

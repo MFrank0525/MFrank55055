@@ -17,6 +17,13 @@ const run={key,adapter,manifest:digest("archive"),review:"vision-text-v2",method
 const exam=makeExam(run,source);
 const named=makeExam({...run,diagnostics:{trainAnswers,panel:"named-v2"}},source);
 const numbered=makeExam({...run,readout:"product-readout-v2",diagnostics:{trainAnswers,panel:"ballot-v3"}},source);
+const current=makeExam({...run,readout:"product-readout-v3",diagnostics:{trainAnswers,panel:"ballot-v3"}},source);
+assert.ok(current.numbered&&!current.prompt.includes("隐私")&&!current.prompt.includes("https"));
+const longProduct="防晒护肤霜".repeat(5);
+const dosage=[{...train[0],product:longProduct+"规格甲",teacherFocus:[0]},
+ {...train[1],product:longProduct+"规格乙",y:[1,...train[1].y.slice(1)]}];
+assert.deepEqual(trainingRecall({train:dosage,readout:"product-readout-v2"},{tasks:[]}),[]);
+assert.deepEqual(trainingRecall({train:dosage,readout:"product-readout-v3"},{tasks:[]}),[[train[0].image,0]]);
 const numberedVotes=Object.fromEntries(numbered.rows.map((r,i)=>[i+1,Array(7).fill(r.side).join(" ")]));
 const numberedText=()=>JSON.stringify({ticket:numbered.ticket,votes:numberedVotes});
 const graded=judge(numbered,numberedText());
@@ -55,6 +62,8 @@ const good=reply(s=>s.repeat(7)),bad=reply(s=>opposite(s).repeat(7));
 const better=judge(exam,good);
 assert.equal(better.supported.length,7);
 const {approvedScope}=await import("./commerce-bridge.mjs");
+const sameAnswer={...exam.rows[0],prediction:exam.rows[0].truth,mirror:false};
+assert.deepEqual(approvedScope({rows:[sameAnswer]},{votes:["TTTTTTT"],supported:["style"]},["style"]),{});
 const scope=approvedScope(exam,better,["layout","style"]);
 assert.equal(Object.keys(scope).length,6);
 assert.ok(Object.values(scope).every(row=>row.style==="纯色棚拍"&&row.layout==="上文下图"&&row.cue===undefined));

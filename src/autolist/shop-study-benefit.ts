@@ -2,6 +2,7 @@ import {evidenceGroups,sizes,summarize,family,applySpecialist,day,type Example,t
 
 export const policy="held-out-shops-v1";
 export const modelPolicy="forward-teacher-v1";
+export const nameBand=(name:string)=>Array.from(name.normalize("NFKC").trim()).length<=16?"short":"long";
 export const features=["style","layout","cue","setting","headline","subtitle","points"] as const;
 type Feature=typeof features[number];
 

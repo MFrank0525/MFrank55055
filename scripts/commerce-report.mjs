@@ -5,6 +5,9 @@ import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
 import {root,load} from "./shop-study-collect.mjs";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {fields,evaluate,swappedProducts} from "./commerce-training-rules.mjs";
+import {sceneReviewLines} from "./commerce-scene-review.mjs";
+import {progressLines} from "./commerce-progress.mjs";
+import {marketEvidence,marketLines} from "./commerce-market.mjs";
 import {compassRetry} from "./shop-study-throttle.mjs";
 import {deliveryStatus} from "./shop-study-alert.mjs";
 import {webJobs} from "./scene-web.mjs";
@@ -18,7 +21,7 @@ const pct=x=>(100*x).toFixed(1)+"%";
 const stamp=t=>new Date(t).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
 const states={reviewing:"等待主图标注复核",qualified:"初筛通过，待独立评审和新样本复验",quarantined:"隔离",paused:"暂停",busy:"生产优先",failed:"失败",error:"异常",
   training:"训练或复测中",backoff:"稍后重试",yielded:"已让出资源",collecting:"样本不足",unchanged:"无变化",
-  "waiting-new-samples":"等待更多样本"};
+  "insufficient-change":"新证据不足，跳过重复训练","waiting-new-samples":"等待更多样本"};
 const names=keys=>keys.map(k=>dims[Object.keys(fields).indexOf(k)]).join("、")||"无";
 function oversight(state,pending,enabled,verified){
   const lines=[];
@@ -27,6 +30,7 @@ function oversight(state,pending,enabled,verified){
     " 类，跨店复验通过 "+Object.keys(families.index.profiles).length+" 类。");
   try{
     const queue=webJobs(library);
+    lines.push(...section("场景盲评",()=>sceneReviewLines(queue)));
     const jobs=queue.filter(j=>j.kind==="commerce");
     const latest=jobs.at(-1);
     const received=jobs.filter(j=>j.phase==="received"&&load(receiptPath(j.caseId))).length;
@@ -43,8 +47,8 @@ function oversight(state,pending,enabled,verified){
   const decision=load("training/forward/latest.json"),watch=load("training/forward/monitor.json");
   if(decision){
     const why={waiting:"等待新样本",passed:"新样本复验通过",rejected:"新样本复验未通过",expired:"超期或对照版本已变化",
-      "failed-screen":"本地初筛未通过", "not-supported":"没有同时通过老师评审和纠偏复测的项目"};
-    lines.push("最近一次候选判定为"+why[decision.reason]+"。"+(decision.size?
+      "insufficient-contrast":"旧候选缺少足够的差异选项胜出证据，已停止晋级","failed-screen":"本地初筛未通过", "not-supported":"没有同时通过老师评审和纠偏复测的项目"};
+    lines.push((decision.key===state?.key?"当前版本":"较早版本 "+decision.key.slice(0,8))+" 的复验状态为"+why[decision.reason]+"。"+(decision.size?
       "已取得后续新图 "+decision.size.rows+" 张，"+decision.size.groups+" 组商品、"+decision.size.shops+" 家店。":""));
   }
   if(watch?.reason==="regression"||watch?.reason==="expired")
@@ -79,7 +83,7 @@ export function reportLines(s){
   const proof=load("training/restore/"+s.key+".json");
   const teacher=load(receiptPath(s.key))?.result;
   return ["## "+stamp(s.finished)+"　"+states[s.status],
-    ...(teacher?["","老师盲评覆盖 "+teacher.samples+" 个不同品类。支持项为"+names(teacher.supported)+
+    ...(teacher?["","老师盲评覆盖 "+teacher.samples+" 个不同品类。至少两次明确胜出且未输的项目为"+names(teacher.supported.filter(k=>teacher.scores[k].wins>=2&&teacher.scores[k].losses===0))+
       "。经换位核对、并有本机训练原图依据的纠偏意见共 "+teacher.corrections.reduce((n,r)=>n+r.fields.length,0)+
       " 项。未通过一致性检查的项目为"+names(Object.keys(teacher.scores).filter(k=>!teacher.scores[k].consistent))+"。"]:[]),
     ...(s.priorCorrections?["","历史错题重测 "+s.priorCorrections.count+" 项，答对 "+s.priorCorrections.correct+" 项。未全部答对的对应字段不能启用。"]:[]),
@@ -89,7 +93,8 @@ export function reportLines(s){
     ...(s.practice?["",(s.practice.offline?"空闲补学":"新样本训练兼复习")+"。本轮补入 "+s.practice.unseen+" 张尚未用于本版训练的图，针对 "+s.practice.targeted+" 张训练图的 "+s.practice.fields+" 个错项加强练习。"]:[]),
     "", [comparison("近期成交",sub.sold),comparison("自然",sub.organic),comparison("搜索",sub.search)].join("。")+"。渠道可能重合。",
     "", "专项参数变化 "+s.changed.toLocaleString("en-US")+" / "+s.total.toLocaleString("en-US")+"。参数差值范数 "+s.delta.toFixed(5)+"，有效矩阵差值范数 "+s.effective.toFixed(5)+"。冷启动核对 "+s.checked+" 张。",
-    "", "七项平均匹配率从 "+pct(c.before.mean)+" 到 "+pct(c.after.mean)+"，多数答案基准为 "+pct(c.naive.mean)+"。测试损失从 "+s.before.toFixed(4)+" 到 "+s.after.toFixed(4)+"。",
+    "", "七项平均匹配率 "+pct(c.after.mean)+"，多数答案基准 "+pct(c.naive.mean)+"。"+
+      (c.control?"原始字母题使用不同输出形式，不能据此计算微调增益。":"原始字母题参考值 "+pct(c.before.mean)+"。"),
     "", swapped?(c.swapped?"本轮错配对照":"历史结果补算的错配对照")+"为 "+pct(swapped.mean)+"。将其他商品组的预测换给当前商品，逐一计算匹配率后取平均。"+
       (c.after.mean>swapped.mean+1e-9?"本轮高于错配对照。":"本轮未超过错配对照。"):"未取得错配对照数据。",
     ...(c.control?["","已用训练商品分组校准七项分类器，独立保存 "+s.headParameters.toLocaleString("en-US")+" 个参数。固定分类器后，核心 LoRA 更新前匹配率 "+pct(c.control.mean)+"，更新后 "+pct(c.after.mean)+"。差值 "+((c.after.mean-c.control.mean)*100).toFixed(2)+" 个百分点。"]:[]),
@@ -153,6 +158,9 @@ function collection(seq){
   }
   return seq?.recheck?[seq.code+" 店罗盘信息不完整，已保留店序，计划在 "+stamp(seq.recheck)+" 后补查。渠道缺失时只参考已取得的证据。",""]:[];
 }
+function section(label,read){
+  try{return read()}catch{return [label+"未能核验，本轮不作结论。",""]}
+}
 export function writeReport(){
   const seq=load("sequence.json"),state=load("training/state.json"),pending=load("training/pending.json");
   const obs=load("training/latest-observation.json"),job=load("training/scheduler.json"),enabled=load("training/enabled.json");
@@ -180,6 +188,7 @@ export function writeReport(){
       "本机自动检查于 "+stamp(verified.at)+" 通过。已独立复算 "+verified.recomputed+" 轮参数变化，最新版本仅用备份重放 "+verified.recovered+" 张测试图。":
       "后台核验未通过，暂停使用专项权重。下次检查时间为 "+stamp(verified.retryAt)+"。",
     "", persisted?"备份目录另存了 "+persisted.files+" 个底模文件，最近一次完整校验于 "+stamp(persisted.at)+"。":"保留本机独立的原底模快照。",
+    "",...section("训练对照",()=>progressLines(history)),...section("市场数据",()=>marketLines(marketEvidence())),
     "", "## 老师评审和生产资格","",...oversight(state,pending,enabled,verified),
     "核对同一品类、同一选项的老师判断和跨店证据。未获准的建议不参与本次选稿。",
     "", "训练对象为冻结的千问 3.6 35B 语言层上的独立 LoRA。检验任务是根据商品名预测店铺主图的七项特征。标注来自本地视觉模型，未逐张人工确认。匹配率不能说明图片带来的转化提升。",

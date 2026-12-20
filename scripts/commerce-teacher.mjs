@@ -11,14 +11,15 @@ export const receiptPath=key=>"training/teacher/"+key+".json";
 const examKey=exam=>digest(JSON.stringify([teacherPolicy,exam.key,exam.ticket]));
 const valid=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>digest(JSON.stringify(x));
-export function queueExam(dir,exam,now=Date.now()){
+export function queueExam(dir,exam,now=Date.now(),kind="commerce"){
+  if(!["commerce","scene-pair"].includes(kind))throw Error("local-job");
   const key=examKey(exam);
   const directory=path.join(webDirectory(dir),"questions");
   fs.mkdirSync(directory,{recursive:true,mode:0o700});
   const file=path.join(directory,key+".json");
   if(fs.existsSync(file))return key;
   const tmp=path.join(directory,randomUUID()+".tmp");
-  fs.writeFileSync(tmp,JSON.stringify({kind:"commerce",key,caseId:exam.key,phase:"ready",
+  fs.writeFileSync(tmp,JSON.stringify({kind,key,caseId:exam.key,phase:"ready",
     ticket:exam.ticket,request:digest(exam.prompt),created:now}),{flag:"wx",mode:0o600});
   try{fs.linkSync(tmp,file)}catch(e){if(e.code!=="EEXIST")throw e}
   finally{fs.unlinkSync(tmp)}
@@ -60,6 +61,10 @@ export function question(job,exam,prior,write){
   }};
 }
 export function verifyReceipt(exam,receipt){
+  verifyDelivery(exam,receipt);
+  return verifyJudgment(exam,receipt.result);
+}
+export function verifyDelivery(exam,receipt){
   if(!exam||![receipt?.topic,receipt?.reply].every(valid)||
     !Number.isSafeInteger(receipt.attempted)||!Number.isSafeInteger(receipt.at)||
     receipt.at<receipt.attempted)throw Error("Invalid teacher receipt");
@@ -72,7 +77,6 @@ export function verifyReceipt(exam,receipt){
       actions.some(t=>!Number.isInteger(t.requested)||t.requested<3000||t.requested>5000||!(t.elapsed>=t.requested))||
       actions.some((t,i)=>i>0&&t.at<actions[i-1].at+t.requested-1))throw Error("Missing teacher wait");
   }
-  return verifyJudgment(exam,receipt.result);
 }
 
 export function course(key){

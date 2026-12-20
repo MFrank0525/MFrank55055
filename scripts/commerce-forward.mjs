@@ -9,7 +9,7 @@ import {course,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
 import {partitionHistory} from "./commerce-curriculum.mjs";
 import {currentUse} from "./commerce-deployment.mjs";
 import {liveUse,proofPath} from "./commerce-clearance.mjs";
-import {startTrial,assess,productText,selectFresh,independent,identities,certificate} from "./commerce-forward-rules.mjs";
+import {screened,startTrial,assess,productText,selectFresh,independent,identities,certificate} from "./commerce-forward-rules.mjs";
 
 const hash=x=>digest(JSON.stringify(x));
 const prefix="training/forward/";
@@ -59,7 +59,7 @@ export async function examineTrial(trial,cohort,signal,io=local){
   if(!size.ready)return {size};
   if(!frozen)io.write(file,{at:io.now(),rows});
   if(rows.some(r=>cohort.registry.conflicts("holdout",r)))throw Error("Prior training overlap");
-  const products=rows.map(productText);
+  const products=rows.map(r=>productText(r,trial));
   signal.throwIfAborted();
   const result=await io.infer("compare",trial.key,signal,products);
   if(trial.parent){
@@ -108,6 +108,14 @@ export async function progress(signal,io=local){
   let trial=io.read(pending);
   if(trial?.key){
     if(trial.key===live?.key){closeTrial(io,trial,"passed",live.proof);return "passed"}
+    const enrolled=io.read("training/history/"+trial.key+".json");
+    if(trial.readout||enrolled?.readout||enrolled?.checks?.control){
+      const eligible=screened(enrolled,io.read(receiptPath(trial.key)));
+      if(trial.allowed.some(k=>!eligible.includes(k))){
+        closeTrial(io,trial,"insufficient-contrast");
+        return "insufficient-contrast";
+      }
+    }
     if(!currentUse(trial,io.now())||(trial.parent?.key??null)!==(live?.key??null)){
       closeTrial(io,trial,"expired");
       return "expired";

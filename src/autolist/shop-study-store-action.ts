@@ -3,7 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import { digest,library } from "./scene-learning.js";
-import { policy,modelPolicy,scopedProfile } from "./shop-study-benefit.js";
+import { policy,modelPolicy,scopedProfile,nameBand } from "./shop-study-benefit.js";
 import { family,day,type Index } from "./shop-study-rules.js";
 
 const dirs=["MFrank55055-commerce","MFrank55055-commerce-vault"].map(n=>path.join(os.homedir(),n));
@@ -65,7 +65,10 @@ export function withSpecialist(index:Index|undefined,name:string,locations=dirs,
         item.at<=now&&now-item.at<=14*day&&item.picks){
         const label=family(name);
         if(!label||!active.scope?.[label])return;
-        const safe=Object.fromEntries(Object.entries(item.picks).filter(([k,v])=>active.allowed.includes(k)&&active.scope[label][k]===v));
+        const permitted=clearance.byName===undefined?active.allowed:clearance.byName?.[nameBand(name)];
+        if(!Array.isArray(permitted)||!permitted.length)return;
+        const safe=Object.fromEntries(Object.entries(item.picks).filter(([k,v])=>
+          permitted.includes(k)&&active.allowed.includes(k)&&active.scope[label][k]===v));
         return scopedProfile(index,name,safe,now);
       }
     }catch{/* Optional evidence is unavailable. Fall back to the original production rules. */}

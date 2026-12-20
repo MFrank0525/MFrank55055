@@ -70,17 +70,20 @@ def check_data(data):
     if data.get("readout"):
         if data["readout"] not in readout.SUPPORTED or data.get("method") != "product-contrast-v3":
             raise ValueError("Unknown readout")
-        if {readout.title(x["product"]) for x in data["train"]} & {readout.title(x["product"]) for x in data["holdout"]}:
+        # Keep the historical prefix guard even though v3 sees the full title.
+        prefix = lambda x: readout.title(x["product"], "product-readout-v2")
+        if {prefix(x) for x in data["train"]} & {prefix(x) for x in data["holdout"]}:
             raise ValueError("Short title leakage")
     if len(data["train"]) < 32 or len(data["holdout"]) < 8:
         raise ValueError("Insufficient material")
 
 
 class Task:
-    def __init__(self, tok, fields, method=None):
+    def __init__(self, tok, fields, method=None, readout_id=None):
         if method not in (None, "product-focus-v2", "product-contrast-v3"):
             raise ValueError("Unknown task method")
         self.head = None
+        self.readout_id = readout_id
         self.method = method
         self.paired = method == "product-contrast-v3"
         self.focused = method is not None
@@ -108,9 +111,12 @@ class Task:
 
     def sample(self, product):
         if self.head is not None:
-            return readout.product_tokens(mx, self.encode, product)
+            return readout.product_tokens(mx, self.encode, product, self.readout_id)
         if self.focused:
-            ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode, self.paired)
+            full = self.readout_id == readout.VERSION
+            if full:
+                product = readout.title(product, self.readout_id)
+            ids, ends = prompt_ids(product, TITLES, self.prompts, self.encode, self.paired, full=full)
             return mx.array([ids]), mx.array(ends)
         ids = self.encode("依据商品判断电商主图设计。每项仅选一个字母。商品：" + product[:72])
         ends = []
@@ -168,6 +174,7 @@ def open_head(folder, task, data, report):
     params = mx.load(str(file))
     if set(params) != {"center", "weights", "bias"} or params["weights"].shape != (params["center"].size, 56) or params["bias"].shape != (7, 8):
         raise ValueError("Invalid product readout")
+    task.readout_id = data["readout"]
     task.head = params
 
 
@@ -175,9 +182,10 @@ def fit_head(folder, model, task, rows, strengths, version_id, recall):
     model.eval()
     features = []
     for row in rows:
-        tokens, pos = readout.product_tokens(mx, task.encode, row["product"])
+        tokens, pos = readout.product_tokens(mx, task.encode, row["product"], version_id)
         features.append(np.asarray(readout.representation(mx, model, tokens, pos)).copy())
-    params, selected = readout.fit(rows, features, strengths, recall)
+    params, selected = readout.fit(rows, features, strengths, recall, version_id)
+    task.readout_id = version_id
     task.head = {name: mx.array(value) for name, value in params.items()}
     file = folder / "readout.safetensors"
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -216,7 +224,7 @@ def train(folder, model, task, data):
         if sha(prior / "dataset.json") != loaded["dataset"]:
             raise ValueError("Invalid reference dataset")
         prev = read(prior / "dataset.json")
-        prior_task = Task(task.tok, prev["fields"], prev.get("method"))
+        prior_task = Task(task.tok, prev["fields"], prev.get("method"), prev.get("readout"))
         initial_scores = task.grade(model, valid)[0]
         open_head(prior, prior_task, prev, loaded)
         reference = prior_task.grade(model, valid)[0].argmax(-1).tolist()
@@ -245,13 +253,17 @@ def train(folder, model, task, data):
     strengths = balance(rows) if task.focused else [[r["weight"]] * len(NAMES) for r in rows]
     head = None
     if data.get("readout"):
-        recall = settings["recall"] if data["readout"] == readout.VERSION else []
+        recall = [] if data["readout"] == "product-readout-v1" else settings["recall"]
         head = fit_head(folder, model, task, rows, strengths, data["readout"], recall)
         # Hold the head fixed across the two evaluations. Only core LoRA tensors change.
         initial_scores, head["loss"] = task.grade(model, valid)
         head["predictions"] = initial_scores.argmax(-1).tolist()
         head["scoreHash"] = hashlib.sha256(initial_scores.tobytes()).hexdigest()
         print("trained product readout", head["parameters"], flush=True)
+    # The head and its comparison stay fixed. Correct training-class errors
+    # only in the adapter loss, with no compounding of per-example bonuses.
+    if "classFocus" in settings:
+        strengths = balance(rows, settings["classFocus"])
     def features(i):
         return (*task.sample(rows[i]["product"]), mx.array(rows[i]["y"]), mx.array(strengths[i]))
     model.train()
@@ -361,7 +373,7 @@ def main():
     verify_snapshot()
     mx.random.seed(42)
     model, tok = core["load_base"]()
-    task = Task(tok, data["fields"], data.get("method"))
+    task = Task(tok, data["fields"], data.get("method"), data.get("readout"))
     if mode == "train":
         train(folder, model, task, data)
     elif mode == "replay":
@@ -374,6 +386,19 @@ def main():
         # Only names come in on stdin. Targets stay outside the inference process.
         output = dict(baseline=choices(model, task, products)) if mode == "compare" else {}
         core["attach"](model)
+        if mode == "compare" and data.get("readout") == readout.VERSION:
+            # Reuse the frozen head and the candidate's actual starting LoRA.
+            # This includes an accepted parent when the candidate inherited one.
+            init = read(folder / "report.json")
+            if init.get("parent"):
+                parent = init["parent"]
+                if not (len(parent) == 64 and all(c in "0123456789abcdef" for c in parent)):
+                    raise ValueError("Invalid reference")
+                load(model, folder.parent / parent)
+            if fingerprint(snapshot(model)) != init["initial"]:
+                raise ValueError("Unverified control weights")
+            open_head(folder, task, data, init)
+            output["control"] = choices(model, task, products)
         report = load(model, folder)
         if sha(folder / "dataset.json") != report["dataset"]:
             raise ValueError("Changed task definition")

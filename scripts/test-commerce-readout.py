@@ -1,9 +1,23 @@
 """CPU-only checks for grouping, input discipline, and sensitivity to product features."""
 import numpy as np
-from commerce_readout import fit, unit, title, folds
+from commerce_readout import fit, unit, title, folds, product_tokens
 
 assert title("  Ａ商品  ") == "A商品"
-assert len(title("商品" * 20)) == 16
+common = "商品" * 40
+left, right = common + "规格120mL*3支", common + "规格150mL*5支"
+for version in ("product-readout-v1", "product-readout-v2"):
+    assert title(left, version) == title(right, version) == common[:16]
+assert title(left) == left and title(right) == right
+assert title("🧴" * 150 + "规格150mL*5支").endswith("规格150mL*5支")
+assert len(title("🧴" * 150 + "规格150mL*5支")) == 120
+for version in ("product-readout-v1", "product-readout-v2", "product-readout-v3"):
+    tokens, positions = product_tokens(np, list, left, version)
+    assert "".join(tokens[0, positions]) == title(left, version)
+try:
+    title(left, "unsupported")
+    raise AssertionError("Unknown readout accepted")
+except ValueError:
+    pass
 rows = [dict(group=str(i//4), image=str(i), product="商品" + str(i), y=[(i + k) % 2 for k in range(7)]) for i in range(48)]
 features = np.array([[1, -1, 0] if i % 2 else [-1, 1, 0] for i in range(48)])
 parts = folds(rows)

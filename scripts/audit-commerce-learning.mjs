@@ -15,6 +15,8 @@ import {proposal,confirmed,secondFile} from "./shop-study-second.mjs";
 import {liveUse,authorized,proofPath} from "./commerce-clearance.mjs";
 import {assess,certificate} from "./commerce-forward-rules.mjs";
 import {verifyCorrection,correctionScore,verifyReceipt,receiptPath} from "./commerce-teacher.mjs";
+import {trainingFocus} from "./commerce-classes.mjs";
+import {hasRecall,fields} from "./commerce-training-rules.mjs";
 import {makeExam,pastQuestions,scorePast,trainingRecall} from "./commerce-teacher-rules.mjs";
 import {approvedScope} from "./commerce-bridge.mjs";
 import {library} from "../dist/src/autolist/scene-learning.js";
@@ -117,7 +119,12 @@ export function auditLearning(){
     improvedFields+=s.correction?.correct??0;
     const past=pastQuestions(used),settings=read(path.join(dir,"settings.json"));
     assert.deepEqual(s.priorCorrections,scorePast(past,settings,r.priorAnswers));
-    if(data.readout==="product-readout-v2"){
+    if(settings.classFocus!==undefined||settings.classSource!==undefined){
+      const prior=used.at(-1);
+      assert.equal(settings.classSource,prior.key);
+      assert.deepEqual(settings.classFocus,trainingFocus(prior.train,runs[used.length-1].diagnostics.trainAnswers,fields));
+    }
+    if(hasRecall(data.readout)){
       assert.deepEqual(settings.recall,trainingRecall(data,past));
       assert.equal(r.head.recall,settings.recall.length);
     }

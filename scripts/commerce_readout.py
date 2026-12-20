@@ -3,13 +3,19 @@ from collections import Counter
 import unicodedata
 import numpy as np
 
-VERSION = "product-readout-v2"
-SUPPORTED = ("product-readout-v1", VERSION)
+VERSION = "product-readout-v3"
+LEGACY = ("product-readout-v1", "product-readout-v2")
+SUPPORTED = (*LEGACY, VERSION)
 
 
-def title(value):
-    # The forward trial supplies short names. Fit and test with the same limit.
-    return unicodedata.normalize("NFKC", value).strip()[:16]
+def title(value, version=VERSION):
+    """Versioned model input. Long titles keep the trailing specification."""
+    normalized = unicodedata.normalize("NFKC", value).strip()
+    if version in LEGACY:
+        return normalized[:16]
+    if version != VERSION:
+        raise ValueError("Unknown readout")
+    return normalized if len(normalized) <= 120 else normalized[:77] + "..." + normalized[-40:]
 
 
 def folds(rows):
@@ -62,7 +68,7 @@ def constrain(weights, prior, x, kernel, y, indices):
     return result
 
 
-def fit(rows, features, strengths, recall=()):
+def fit(rows, features, strengths, recall=(), version=VERSION):
     # All seven heads use the same semantic features, but different targets,
     # evidence weights, regularization and offsets. No lookup table at inference.
     split = folds(rows)
@@ -102,7 +108,7 @@ def fit(rows, features, strengths, recall=()):
         if image not in lookup or type(k) is not int or k not in range(7) or lookup[image] in tasks[k]:
             raise ValueError("Invalid training recall")
         i = lookup[image]
-        if any(title(r["product"]) == title(rows[i]["product"]) and r["y"][k] != rows[i]["y"][k] for r in rows):
+        if any(title(r["product"], version) == title(rows[i]["product"], version) and r["y"][k] != rows[i]["y"][k] for r in rows):
             raise ValueError("Contradictory training recall")
         tasks[k].append(i)
     for k, grid in enumerate(costs):
@@ -117,9 +123,9 @@ def fit(rows, features, strengths, recall=()):
     return {k: v.astype(np.float32) for k, v in params.items()}, selected
 
 
-def product_tokens(mx, encode, product):
+def product_tokens(mx, encode, product, version=VERSION):
     prefix = encode("电商商品名称：")
-    name = encode(title(product))
+    name = encode(title(product, version))
     if not name:
         raise ValueError("Missing product")
     suffix = encode("。这件商品的特点和使用场景是")

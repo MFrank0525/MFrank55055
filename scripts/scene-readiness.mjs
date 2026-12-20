@@ -19,10 +19,13 @@ export function learningStatus(root){
   const pending=fs.existsSync(path.join(root,"images"))&&(!current||current.version!==version||
     state?.stamp!==inputStamp(root)||current.key!==state.key);
   const counts=current?.version===version?current:{};
+  const aux=counts.auxiliary;
+  const combined=aux?{...counts,train:aux.combinedTrain,trainProducts:aux.combinedProducts}:counts;
   return {paused,pending,rejected:counts.rejected,worker:read(path.join(root,"worker.json")),sets:counts.sets??0,
     trainingStatus:state?.status??"collecting",invalidSets:counts.failures?.length??0,
     train:counts.train??0,holdout:counts.holdout??0,trainProducts:counts.trainProducts??0,holdoutProducts:counts.holdoutProducts??0,
-    neededForNextRun:trainingGap(counts,state?.lastCount),active:release.active??null,trial:release.trial??null,
+    auxiliary:aux,need:counts.need,neededForNextRun:trainingGap(combined,state?.lastCount),
+    completeGroupGap:trainingGap(counts),active:release.active??null,trial:release.trial??null,
     adapterEvidenceCurrent:release.active||release.trial?release.reviewedStamp===reviewStamp(root):null};
 }
 

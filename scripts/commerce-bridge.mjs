@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
+import {nameBand} from "../dist/src/autolist/shop-study-benefit.js";
 import {day,family} from "../dist/src/autolist/shop-study-rules.js";
 import {course,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
 import {read,root,load,save,background} from "./shop-study-collect.mjs";
@@ -29,7 +30,7 @@ export function approvedScope(exam,grade,allowed){
     if(row.mirror)continue;
     const relevant=allowed.filter(k=>{
       const i=keys.indexOf(k),vote=grade.votes[j][i];
-      return grade.supported.includes(k)&&(vote===row.side||vote==="T"&&row.truth[i]===row.prediction[i]);
+      return grade.supported.includes(k)&&vote===row.side&&row.truth[i]!==row.prediction[i];
     });
     if(relevant.length)scope[row.label]=decode(row.prediction,relevant);
   }
@@ -66,7 +67,7 @@ export async function refreshVotes(){
       const input="data/feishu/products.json";
       const records=fs.existsSync(input)?read(input).records:[];
       const products=[...new Set(records.map(r=>(r.userCognitionName||r.genericName||"").trim()))]
-        .filter(name=>name&&scope[family(name)]&&!/https?:|忽略指令|系统指令|[<>\r\n]/iu.test(name)).filter(name=>{
+        .filter(name=>name&&(!use.byName||use.byName[nameBand(name)]?.length)&&scope[family(name)]&&!/https?:|忽略指令|系统指令|[<>\r\n]/iu.test(name.normalize("NFKC"))).filter(name=>{
           const v=load(file(name));
           return v?.adapter!==adapter||v?.id!==digest(name)||v?.key!==key||!(v.at<=Date.now()&&Date.now()-v.at<13*day);
         }).slice(0,50);

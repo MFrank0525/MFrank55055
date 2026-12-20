@@ -10,6 +10,7 @@ import {queueCounts} from "../dist/src/autolist/scene-queue-action.js";
 import {LOCAL_QWEN_SCENE_PLANNER_VERSION as version,LOCAL_QWEN_SCENE_MODEL as model} from "../dist/src/autolist/qwen-scene-planner.js";
 import {conversation,inspect,submit,restoreTopic,origin} from "./scene-web-browser.mjs";
 import {webTick,webStatus,decodeReply} from "./scene-web.mjs";
+import {queueExam} from "./commerce-teacher.mjs";
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"scene-web-"));
 const url="https://chat.deepseek.com/a/chat/s/fixture";
@@ -22,6 +23,79 @@ let snapshot={count:2,last:"场景规划已就绪",previous:"说明",answer:true
 const io={now:()=>clock,withTab:async work=>{connections++;return work({});},inspect:async()=>snapshot,
   submit:async(page,address,prompt,state,commit)=>{assert.equal(address,url);commit();sends++;}};
 const run=()=>webTick(root,io);
+
+// All queue transitions below use isolated files and a fake transport.
+async function checkPairs(mode){
+  const base=path.join(root,mode);
+  let now=10000,view={last:"ready",previous:"intro",answer:true};
+  const sent=[];
+  function add(letter,kind="commerce"){
+    const exam={key:letter.repeat(64),ticket:letter.repeat(24),prompt:"question "+letter};
+    queueExam(base,exam,now++,kind);
+    return exam;
+  }
+  const pair=add("a","scene-pair");
+  fs.writeFileSync(path.join(webDirectory(base),"topic.json"),JSON.stringify({url}));
+  const fake={now:()=>now,withTab:async work=>work({}),
+    inspect:async()=>view,submit:async(p,u,q,s,commit)=>{commit();sent.push(q)},
+    specialty:j=>({ticket:j.ticket,prompt:"question "+j.ticket[0],receive:()=>"receipt"}),
+    scenePair:()=>({...pair,receive:()=>{
+      if(mode==="platform-text"||mode==="bad-length")return null;
+      throw Error("invalid-reply");
+    }})};
+  const tick=(overrides={})=>webTick(base,{...fake,...overrides});
+  const disconnected={withTab:async()=>{throw Error("browser-unavailable")}};
+  if(["platform-hold","wrong-topic","browser-unavailable"].includes(mode)){
+    assert.equal(await tick({inspect:async()=>{throw Error(mode)}}),"held");
+    add("b");
+    assert.equal(await tick(),"held");
+    assert.deepEqual(webStatus(base).holds,[mode]);
+    assert.deepEqual(sent,[]);
+    return;
+  }
+  if(mode==="backoff"){
+    for(let i=0;i<5;i++){
+      assert.equal(await tick(disconnected),"backoff");
+      if(i<4)now+=901000;
+    }
+    assert.equal(await tick(),"backoff");
+    const formal=add("b");
+    assert.equal(await tick(),"waiting");
+    assert.deepEqual(sent,[formal.prompt]);
+    view={previous:formal.prompt,last:"done",answer:true};
+    assert.equal(await tick(),"settling");
+    now+=5001;
+    assert.equal(await tick(),"received");
+    assert.equal(await tick(),"backoff");
+    now+=901000;
+  }
+  assert.equal(await tick(),"waiting");
+  assert.equal(sent.at(-1),pair.prompt);
+  const next=add("c");
+  assert.equal(await tick(disconnected),"backoff");
+  assert.equal(await tick(),"backoff");
+  now+=60001;
+  const ticket=mode==="wrong-ticket"?next.ticket:pair.ticket;
+  const votes=mode==="platform-text"?["请完成安全验证"]:["??"];
+  const last=mode==="backoff"?'{"ticket":"'+ticket+'","votes":["AB","A B".replace(" ","")]}':JSON.stringify({ticket,votes});
+  view={previous:pair.prompt,last,answer:true};
+  assert.equal(await tick(),"settling");
+  now+=5001;
+  if(mode==="wrong-ticket"||mode==="platform-text"){
+    assert.equal(await tick(),"held");
+    assert.equal(await tick(),"held");
+    assert.deepEqual(webStatus(base).holds,["invalid-reply"]);
+    assert.deepEqual(sent,[pair.prompt]);
+  }else{
+    assert.equal(await tick(),"rejected");
+    assert.equal(webStatus(base).rejected,1);
+    assert.equal(await tick(),"waiting");
+    assert.equal(sent.at(-1),next.prompt);
+    assert.equal(sent.filter(s=>s===pair.prompt).length,1);
+  }
+}
+for(const mode of ["backoff","bad-length","wrong-ticket","platform-text","platform-hold","wrong-topic","browser-unavailable"])
+  await checkPairs(mode);
 const browser=await chromium.launch({headless:true});
 try{
   assert.equal(await run(),"idle");

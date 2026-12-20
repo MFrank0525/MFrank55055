@@ -73,8 +73,8 @@ def load_base():
 def encode(tok,prompt):
     return tok.apply_chat_template([{"role":"user","content":prompt}],tokenize=False,add_generation_prompt=True,enable_thinking=False)
 
-def infer(model,tok,prompt):
-    return generate(model,tok,prompt=encode(tok,prompt),max_tokens=230,sampler=make_sampler(temp=0.0))
+def infer(model,tok,prompt,max_tokens=230):
+    return generate(model,tok,prompt=encode(tok,prompt),max_tokens=max_tokens,sampler=make_sampler(temp=0.0))
 
 TARGETS=("q_proj","v_proj","o_proj")
 LAYERS=(35,39)
@@ -120,6 +120,19 @@ def train(model,tok,d):
     train_rows,valid_rows=rows(d,"train"),rows(d,"holdout")
     train_data=[sample(tok,r) for r in train_rows]
     valid=[sample(tok,r) for r in valid_rows]
+    files=["train.jsonl","holdout.jsonl"]
+    needs=None
+    if (d/"need-train.jsonl").exists() or (d/"need-holdout.jsonl").exists():
+        # A separate title-only task with one answer per distinct product.
+        # The original scene probes and scene loss stay comparable.
+        study,exam=rows(d,"need-train"),rows(d,"need-holdout")
+        if not study or not exam or {q for q,_ in study} & {q for q,_ in exam}:
+            raise ValueError("Missing or overlapping need tasks")
+        train_data.extend(sample(tok,row) for row in study)
+        files.extend(["need-train.jsonl","need-holdout.jsonl"])
+        prompts=[q for q,_ in exam[:5]]
+        needs=dict(train=len(study),holdout=len(exam),probe=prompts,
+                   baseline=[infer(model,tok,q,96) for q in prompts])
     adapted=ROOT/"adapters"
     adapted.mkdir(exist_ok=True)
     before=evaluate(model,valid)
@@ -154,12 +167,16 @@ def train(model,tok,d):
         if not math.isfinite(after):raise ValueError("Non-finite holdout")
         key=sha(target.read_bytes())
         predictions=[infer(model,tok,p) for p in probe]
+        if needs:
+            needs["predictions"]=[infer(model,tok,q,96) for q in needs["probe"]]
         proof=measure(initial,snapshot(model),SCALE)
         report=dict(**proof,base=BASE,adapter=key,rank=RANK,scale=SCALE,targets=TARGETS,layers=LAYERS,
-                    learning_rate=0.00003,epochs=1,train=len(train_data),holdout=len(valid),loss=history,before=before,after=after,
+                    learning_rate=0.00003,epochs=1,train=len(train_rows),holdout=len(valid),loss=history,before=before,after=after,
                     prompt=valid_rows[0][0],base_output=base_output,output=predictions[0],probe=probe,baseline=baseline,predictions=predictions,
-                    dataset=str(d),files={name:sha((d/name).read_bytes()) for name in ["train.jsonl","holdout.jsonl"]},
+                    dataset=str(d),files={name:sha((d/name).read_bytes()) for name in files},
                     status="experimental")
+        if needs:
+            report["needs"]=needs
         (Path(tmp)/"manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
         dest=adapted/key
         if not dest.exists():Path(tmp).rename(dest)

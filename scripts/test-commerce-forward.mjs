@@ -41,6 +41,21 @@ const baseline=guesses.map(x=>[1-x[0],...x.slice(1)]);
 const result={adapter,decisions:guesses,baseline};
 const evaluation=assess(trial,subset,result);
 assert.deepEqual(evaluation.allowed,["style"]);
+const current="product-readout-v3";
+const tested={...run,readout:current,checks:{...run.checks,control:{per:{style:0.5}},after:{per:{style:0.75}}}};
+const graded={...teacher,result:{...teacher.result,scores:{style:{consistent:true,losses:0,wins:2}}}};
+assert.deepEqual(screened({...run,readout:current},graded),[]);
+assert.deepEqual(screened(tested,teacher),[]);
+for(const missing of [{control:{}},{after:{}},{after:tested.checks.control},{control:{per:{style:null}}}])
+  assert.deepEqual(screened({...tested,checks:{...tested.checks,...missing}},graded),[]);
+const v3=startTrial(tested,graded,{...reference,readout:current},rows.slice(0,1),at);
+assert.equal(v3.readout,current);
+assert.throws(()=>assess(v3,subset,result));
+assert.deepEqual(assess(v3,subset,{...result,control:baseline}).allowed,["style"]);
+assert.deepEqual(assess(v3,subset,{...result,control:guesses}).allowed,[]);
+const shared="相同商品名称".repeat(5);
+const reserved={...v3,seen:(await import("./commerce-forward-rules.mjs")).identities([{...rows[0],product:shared+"规格甲"}])};
+assert.deepEqual(selectFresh(reserved,[{...rows[1],product:shared+"规格乙"}],registry,at+10),[]);
 assert.equal(assess(trial,subset,{...result,baseline:guesses}).allowed.length,0);
 assert.equal(assess(trial,subset,{...result,decisions:baseline}).allowed.length,0);
 assert.equal(assess(trial,subset,{...result,decisions:guesses.map(()=>guesses[0])}).allowed.length,0);
@@ -61,7 +76,26 @@ assert.throws(()=>certificate({...receipt,at:at+15*day},teacher));
 assert.throws(()=>certificate(receipt,{...teacher,at:at+1}));
 assert.throws(()=>certificate({...receipt,rows:subset.map(r=>({...r,at:at-1}))},teacher));
 console.log("Independent forward cohorts, frozen challengers, regression and teacher gate passed");
-const {progress}=await import("./commerce-forward.mjs");
+const {progress,examineTrial}=await import("./commerce-forward.mjs");
+const longRows=subset.map((r,i)=>({...r,product:r.product+shared+"剂量30mL*3支"}));
+const freshReceipt={trial:v3,rows:longRows,result:{...result,control:baseline},at:at+150};
+assert.deepEqual(certificate(freshReceipt,graded).byName,{short:[],long:["style"]});
+assert.deepEqual(certificate({...freshReceipt,rows:subset},graded).byName,{short:["style"],long:[]});
+const splitRows=[...subset.slice(0,18),...longRows.slice(18)];
+assert.equal(certificate({...freshReceipt,rows:splitRows},graded),undefined);
+const mixed=assess(v3,splitRows,freshReceipt.result);
+assert.deepEqual(mixed.allowed,[]);
+assert.equal(mixed.checks.style.accepted,false);
+for(const task of [trial,v3]){
+ const expect=task===v3?longRows.map(r=>r.product):longRows.map(r=>r.product.slice(0,16));
+ await examineTrial(task,{rows:longRows,registry},new AbortController().signal,{
+   read:file=>file.startsWith("training/teacher/")?(task===v3?graded:teacher):undefined,write:()=>{},now:()=>at+500,
+   infer:async(mode,who,signal,products)=>{
+     assert.deepEqual(products,expect);
+     return task===v3?{...result,control:baseline}:result;
+   }
+ });
+}
 const {authorized,liveUse}=await import("./commerce-clearance.mjs");
 const {receiptPath}=await import("./commerce-teacher.mjs");
 const signal=new AbortController().signal;

@@ -1,6 +1,6 @@
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {family} from "../dist/src/autolist/shop-study-rules.js";
-import {fields,shortTitle} from "./commerce-training-rules.mjs";
+import {fields,shortTitle,fullTitle,fullReadout,hasRecall} from "./commerce-training-rules.mjs";
 import {reviewMistakes} from "./commerce-practice.mjs";
 
 const keys=Object.keys(fields);
@@ -25,7 +25,7 @@ export function makeExam(run,data){
   reviewMistakes(data,answers);
   const examples=new Map(data.train.map(row=>[row.image,row]));
   const seed=hash([teacherPolicy,run.key,run.adapter,run.manifest]);
-  const numbered=run.readout==="product-readout-v2";
+  const numbered=hasRecall(run.readout);
   const compact=numbered||run.diagnostics.panel==="ballot-v3";
   const choices=answers.map(({image,prediction})=>{
     const sample=examples.get(image);
@@ -34,9 +34,18 @@ export function makeExam(run,data){
       prediction,score:sample.weight,rank:digest(seed+image)};
   }).filter(r=>r.label).sort((a,b)=>(compact?Number(differences(b)>0)-Number(differences(a)>0):0)||
     b.score-a.score||a.rank.localeCompare(b.rank));
+  // Prefer genuine comparisons across distinct product groups. Historical ballots
+  // retain the original ordering so existing teacher receipts are reproducible.
+  const contrast=run.readout===fullReadout;
+  if(contrast){
+    const value=row=>row.truth.reduce((n,y,i)=>n+(row.prediction[i]===y?0:
+      1+Number(["cue","setting"].includes(keys[i]))+Number(run.checks?.allowed?.includes(keys[i]))),0);
+    choices.sort((a,b)=>value(b)-value(a));
+  }
   const selected=[];
   for(const r of choices){
     if(selected.length===6)break;
+    if(contrast&&!differences(r))continue;
     if(!selected.some(x=>x.label===r.label||x.group===r.group))selected.push(r);
   }
   if(selected.length<3)return;
@@ -46,7 +55,7 @@ export function makeExam(run,data){
   rows.push({...repeat,side:other(repeat.side),mirror:true});
   rows.sort((a,b)=>digest(a.rank+a.side).localeCompare(digest(b.rank+b.side)));
   const named=compact||run.diagnostics.panel==="named-v2";
-  const ticket=hash(named?[seed,rows,numbered?"numbered-v4":run.diagnostics.panel]:[seed,rows]).slice(0,24);
+  const ticket=hash(named?[seed,rows,contrast?"contrast-v5":numbered?"numbered-v4":run.diagnostics.panel]:[seed,rows]).slice(0,24);
   const lines=rows.map((r,i)=>{
     const a=phrase(r.prediction),b=phrase(r.truth);
     if(named){
@@ -69,7 +78,7 @@ export function makeExam(run,data){
       JSON.stringify({ticket,votes:Object.fromEntries(rows.map((_,i)=>[i+1,"? ? ? ? ? ? ?"]))},null,2)]:compact?["本轮输出改用二维数组。每题占一行，每行按编号从1到7分别填写七个独立的字母。每个问号替换为A、B、T、X或U之一。不要合并、删减，不要写代码或解释，直接返回下列JSON。",
       JSON.stringify({ticket,votes:rows.map(()=>Array(7).fill("?"))})]:[
     '仅返回一个JSON对象，ticket原样照抄，votes为按题号顺序的'+rows.length+'个字符串，每串恰好七个字母。不要解释，不要代码块。格式为 {"ticket":"'+ticket+'","votes":["七个字母", "其余题目依次填写"]}'])].join("\n");
-  return {policy:teacherPolicy,key:run.key,adapter:run.adapter,ticket,rows,prompt,named,compact,numbered};
+  return {policy:teacherPolicy,key:run.key,adapter:run.adapter,ticket,rows,prompt,named,compact,numbered,contrast};
 }
 function differences(r){return r.truth.filter((v,k)=>r.prediction[k]!==v).length}
 
@@ -109,7 +118,7 @@ export function judge(exam,text){
     const wins=tally("win"),losses=tally("loss");
     const equal=samples.filter(r=>r.answers[i]==="T"&&r.truth[i]===r.prediction[i]).length;
     const adequate=consistent&&samples.length>=4&&wins+equal>=Math.ceil(samples.length*2/3)&&
-      !tally("X")&&losses===0;
+      !tally("X")&&losses===0&&(!exam.contrast||wins>=Math.max(2,Math.ceil((samples.length-equal)*2/3)));
     scores[k]={consistent,wins,losses,equal,rejected:tally("X"),unknown:tally("U"),adequate};
     if(adequate)supported.push(k);
     if(!consistent)continue;
@@ -153,13 +162,14 @@ export function pastQuestions(batches){
   return {tasks:ordered,products:[...new Set(ordered.map(t=>t.product))]};
 }
 // Only constrain an existing, independently verified training label. Never import
-// an answer from chat. A changed label or two conflicting short titles disqualify it.
+// an answer from chat. Conflicts are checked against the actual model input.
 export function trainingRecall(data,history){
   const verified=new Set(history.tasks.map(t=>t.id));
+  const title=data.readout===fullReadout?fullTitle:shortTitle;
   const tasks=[];
   for(const r of data.train)for(const i of keys.keys()){
     if(!r.teacherFocus?.includes(i)&&!verified.has(lessonId(r,i)))continue;
-    if(data.train.some(x=>shortTitle(x.product)===shortTitle(r.product)&&x.y[i]!==r.y[i]))continue;
+    if(data.train.some(x=>title(x.product)===title(r.product)&&x.y[i]!==r.y[i]))continue;
     tasks.push([r.image,i]);
   }
   return tasks;

@@ -88,6 +88,8 @@ async function scheduledPass(service){
       if(!fs.existsSync(path.join(library,"web-teacher/pause"))){
         try{(await import("./commerce-teacher.mjs")).prepareTeacher()}
         catch{console.warn("Local teacher evidence deferred.")}
+        try{(await import("./commerce-scene-review.mjs")).prepareSceneReview(webJobs(library))}
+        catch{console.warn("Local scene comparison deferred.")}
       }
       signal.throwIfAborted();
       const status=await webTick(library,undefined,signal);

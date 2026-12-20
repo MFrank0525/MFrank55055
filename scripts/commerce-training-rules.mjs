@@ -1,6 +1,15 @@
+import {classReview} from "./commerce-classes.mjs";
 import {digest} from "../dist/src/autolist/scene-learning.js";
 import {choices,priority,validateStudy,listingId} from "../dist/src/autolist/shop-study-rules.js";
-export const readoutVersion="product-readout-v2";
+export const fullReadout="product-readout-v3";
+export const readoutVersion=fullReadout;
+export const hasRecall=version=>version==="product-readout-v2"||version===fullReadout;
+export function fullTitle(value){
+  // Match commerce_readout.title by Unicode code point, retaining the specification at the end.
+  const chars=Array.from(value.normalize("NFKC").trim());
+  return chars.length<=120?chars.join(""):chars.slice(0,77).join("")+"..."+chars.slice(-40).join("");
+}
+// Historical split key only. Keep the old prefix guard across upgrades.
 export const shortTitle=s=>Array.from(s.normalize("NFKC").trim()).slice(0,16).join("");
 export const schema="cover-structure-qwen-v1";
 export const base="ea74e05c0c271485864cebc537b70e9af425b60ad29603063c46f81fec29a318";
@@ -30,15 +39,17 @@ export function makeSet(examples,fixedFold){
   const unique=new Map();
   for(const r of examples){
     if(!listingId(r.id)||!hash(r.image)||!/^\d{2}$/.test(r.code)||typeof r.name!=="string"||
-       !r.name.trim()||/https?:|忽略指令|系统指令|[<>\r\n]/iu.test(r.name))continue;
+       !r.name.trim()||/https?:|忽略指令|系统指令|[<>\r\n]/iu.test(r.name.normalize("NFKC")))continue;
     const y=labels(r);
     if(!y)continue;
+    // Preserve original product identities for previously verified correction records.
+    const product=Array.from(r.name).length<=120?r.name:fullTitle(r.name);
     const group=productGroup(r.name);
     const signal=r.signals;
     const channel=signal.naturalSearchOrders>0?"natural-search":signal.naturalOrders>0?"natural":
       signal.searchOrders>0?"search":signal.nonAdPeriodOrders>0?"non-ad-period":signal.cardOrders>0?"card":"unknown";
     const item={group,channel,qualityKey:r.qualityKey,organic:signal.naturalOrders>0||signal.naturalSearchOrders>0,
-      search:signal.searchOrders>0||signal.naturalSearchOrders>0,image:r.image,code:r.code,id:r.id,product:r.name.slice(0,72),y,
+      search:signal.searchOrders>0||signal.naturalSearchOrders>0,image:r.image,code:r.code,id:r.id,product,y,
       weight:1+Math.min(1,priority(r)/10)};
     const old=unique.get(r.image);
     if(!old||item.weight>old.weight||item.weight===old.weight&&item.id<old.id)unique.set(r.image,item);
@@ -127,7 +138,7 @@ export function evaluate(data,r){
     throw Error("Invalid paired training receipt");
   let control;
   if(data.readout||r.head){
-    if(!paired||!["product-readout-v1",readoutVersion].includes(data.readout)||r.head?.version!==data.readout||!hash(r.head.sha)||!hash(r.head.scoreHash)||
+    if(!paired||!(data.readout==="product-readout-v1"||hasRecall(data.readout))||r.head?.version!==data.readout||!hash(r.head.sha)||!hash(r.head.scoreHash)||
         !Number.isFinite(r.head.loss)||r.head.rows!==data.train.length||!Number.isSafeInteger(r.head.parameters)||r.head.parameters<=0||
         r.head.tuning?.length!==7||!r.head.tuning.every(t=>[0.12,0.4,1].includes(t.penalty)&&[0.55,1].includes(t.offset)))
       throw Error("Invalid readout control");
@@ -146,8 +157,11 @@ export function evaluate(data,r){
   const learned=(k,i)=>!paired||r.contrasts[i]>0&&after.per[k]>swapped.per[k]+1e-9;
   const flat=Object.keys(fields).filter((k,i)=>new Set(r.predictions.map(row=>row[i])).size<2);
   const weak=Object.keys(fields).filter((k,i)=>flat.includes(k)||!learned(k,i)||after.per[k]<=naive.per[k]||after.per[k]<0.7||after.per[k]<reference.per[k]).sort((a,b)=>after.per[a]-after.per[b]);
-  const allowed=Object.keys(fields).filter((k,i)=>!flat.includes(k)&&learned(k,i)&&(!control||after.per[k]>=control.per[k])&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
-  const improved=(!control||after.mean>=control.mean)&&r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean,swapped?.mean??0)&&allowed.length>0;
+  // Keep the original scoring contract for archived readouts.
+  const beatsControl=k=>!control||(data.readout===fullReadout?after.per[k]>control.per[k]:after.per[k]>=control.per[k]);
+  const balanced=i=>data.readout!==fullReadout||classReview(data.holdout,r.head.predictions,r.predictions,i).safe;
+  const allowed=Object.keys(fields).filter((k,i)=>!flat.includes(k)&&learned(k,i)&&beatsControl(k)&&balanced(i)&&after.per[k]>=0.65&&after.per[k]>Math.max(naive.per[k],before.per[k])&&after.per[k]>=reference.per[k]);
+  const improved=(!control||(data.readout===fullReadout?after.mean>control.mean:after.mean>=control.mean))&&r.after<r.before&&after.mean>Math.max(before.mean,naive.mean,reference.mean,swapped?.mean??0)&&allowed.length>0;
   const shops=new Set(data.train.filter(x=>x.weight>1).map(x=>x.code));
   const qualified=improved&&shops.size>=2&&data.holdout.length>=20&&data.holdoutGroups>=3&&
     Object.keys(fields).every(k=>after.per[k]>=reference.per[k]-0.05);
