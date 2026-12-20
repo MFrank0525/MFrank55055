@@ -149,6 +149,15 @@ export function progressLines(history){
         (run.parentHead?"父代分类器与 LoRA 均已核对。":"更新前已重新拟合分类器。")+
         "完整版本对比改对 "+prior.gain+" 项，改错 "+prior.loss+" 项。","");
     }
+    if(run.parentHead){
+      const raw=fs.readFileSync(path.join(library,"../commerce/runs",run.key,"settings.json"),"utf8");
+      if(digest(raw)!==report.settings)throw Error("Unverified rehearsal receipt");
+      const {recall}=JSON.parse(raw),updated=new Set(report.updateImages);
+      const included=recall.filter(([id])=>updated.has(id)).length,score=run.priorCorrections;
+      lines.push("经核实且可用于训练的纠偏项中，"+included+"/"+recall.length+" 项所在图片实际参与了梯度更新。"+
+        (score?"历史纠偏题复测答对 "+score.correct+"/"+score.count+" 项。":"")+
+        "两项的范围不同，复习覆盖和原题答对都不能代替新商品验收。","");
+    }
     if(data.objective&&report.objective===data.objective){
       const byImage=new Map(data.train.map(r=>[r.image,r]));
       const a=report.diagnostics;

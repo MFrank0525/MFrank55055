@@ -47,9 +47,10 @@ export function selectOrigin(data,history,live,inspect){
   return origin;
 }
 
-// The head is fitted on all verified training rows. The gradient pass uses all
-// changes since this specific parent plus a rotating, group-balanced rehearsal.
-export function increment(rows,prior,recall=[]){
+export const rehearsalVersion="verified-recall-v1";
+// New plans reserve space for verified corrections first. Legacy plans must
+// keep the original ordering for checkpoint recovery and historical audits.
+export function increment(rows,prior,recall=[],rehearsal){
   const identity=r=>hash([r.product,r.qualityKey,r.y,r.weight]);
   const known=new Map(prior.map(r=>[r.image,identity(r)]));
   if(known.size!==prior.length||new Set(rows.map(r=>r.image)).size!==rows.length||
@@ -59,6 +60,17 @@ export function increment(rows,prior,recall=[]){
   const seed=hash([...selected].sort()),groups=new Map();
   const limit=Math.min(rows.length,selected.size+Math.min(64,Math.max(32,Math.ceil(selected.size/2))));
   const history=new Set(recall.map(([image])=>image));
+  if(rehearsal!==undefined){
+    if(rehearsal!==rehearsalVersion)throw Error("Unknown rehearsal version");
+    const train=new Map(rows.map(r=>[r.image,r])),seen=new Set();
+    for(const item of recall){
+      const [image,i]=item,id=image+"/"+i;
+      if(!Array.isArray(item)||item.length!==2||!Number.isInteger(i)||i<0||
+        !Number.isInteger(train.get(image)?.y?.[i])||seen.has(id))throw Error("Invalid correction");
+      seen.add(id);
+      selected.add(image);
+    }
+  }
   const rest=rows.filter(r=>!selected.has(r.image)).map(r=>({r,rank:digest(seed+r.image)}))
     .sort((a,b)=>Number(history.has(b.r.image))-Number(history.has(a.r.image))||
       b.r.weight-a.r.weight||a.rank.localeCompare(b.rank));
@@ -87,6 +99,8 @@ export function verifyLineage(data,settings,report,seed,prior){
   productionOrigin(settings);
   if(report.key!==data.key||report.parent!==settings.parent||settings.continuation!==continuation)
     throw Error("Unexpected training origin");
+  if(settings.rehearsal!==undefined&&(!settings.parentHead||!Array.isArray(settings.recall)))
+    throw Error("Invalid rehearsal plan");
   if(!settings.parent){
     if(settings.parent!==null||settings.updateImages||report.updateImages||report.reference||
        settings.parentFinal||settings.parentAdapter||settings.parentTeacher||settings.parentHead)throw Error("Unexpected cold start");
@@ -100,7 +114,7 @@ export function verifyLineage(data,settings,report,seed,prior){
   if(settings.parentHead!==undefined&&(!valid(settings.parentHead)||seed.head!==settings.parentHead||
     report.head?.sha!==settings.parentHead||report.head?.inherited!==seed.key||
     hash(report.head.predictions)!==hash(report.reference)))throw Error("Classifier differs from ancestor");
-  const images=increment(data.train,prior.train,settings.parentHead?settings.recall:[]);
+  const images=increment(data.train,prior.train,settings.parentHead?settings.recall:[],settings.rehearsal);
   if(!images.length||report.examples!==images.length||hash(images)!==hash(settings.updateImages)||
     hash(images)!==hash(report.updateImages))throw Error("Wrong gradient samples");
   return true;

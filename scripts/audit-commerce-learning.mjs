@@ -150,6 +150,7 @@ export function auditLearning(){
     }
     if(hasRecall(data.readout)){
       assert.deepEqual(settings.recall,trainingRecall(data,past));
+      if(settings.rehearsal)assert.ok(settings.recall.every(([image])=>r.updateImages.includes(image)));
       if(settings.parentHead){
         const parent=runs.find(x=>x.key===settings.parent);
         assert.equal(settings.parentHead,parent.head);

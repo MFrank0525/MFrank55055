@@ -6,7 +6,7 @@ import {digest,library} from "../dist/src/autolist/scene-learning.js";
 import {read,load,vault} from "./shop-study-collect.mjs";
 import {isBound} from "./commerce-self-check.mjs";
 import {retainedCourse,receiptPath,verifyReceipt} from "./commerce-teacher.mjs";
-import {selectOrigin,increment,verifyLineage,eligibleFields} from "./commerce-lineage.mjs";
+import {selectOrigin,increment,verifyLineage,eligibleFields,rehearsalVersion} from "./commerce-lineage.mjs";
 import {checkTensors} from "./commerce-tensor-audit.mjs";
 import {evaluate} from "./commerce-training-rules.mjs";
 const hash=x=>digest(JSON.stringify(x));
@@ -49,7 +49,8 @@ export function chooseStart(data,batches,live,recall=[]){
     const prior=batches.find(d=>d.key===source.parent);
     source.parentHead=runs.find(s=>s.key===source.parent).head;
     if(!source.parentHead)throw Error("Unverified parent head");
-    source.updateImages=increment(data.train,prior.train,recall);
+    source.rehearsal=rehearsalVersion;
+    source.updateImages=increment(data.train,prior.train,recall,source.rehearsal);
   }
   return source;
 }

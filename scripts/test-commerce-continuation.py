@@ -42,6 +42,11 @@ pairs = update_batches(rows, shuffled, settings, True)
 assert len(pairs) == len(updates) // 2
 assert sorted(shuffled[i]["image"] for pair in pairs for i in pair) == sorted(updates)
 assert len(update_batches(rows, shuffled, {}, True)) == 18
+review = dict(settings, rehearsal="verified-recall-v1", recall=[[updates[0], 1], [updates[0], 3]], parentHead=key(-7))
+assert update_batches(rows, shuffled, review, True) == pairs
+for bad in ([[key(0), 1]], [[updates[0], 7]], [[updates[0], 1]] * 2, None):
+    rejected(lambda: update_batches(rows, shuffled, dict(review, recall=bad), True))
+rejected(lambda: update_batches(rows, shuffled, dict(review, rehearsal="unknown"), True))
 for bad in ([], None, updates[::-1], updates + updates, [key(-4)]):
     rejected(lambda: update_batches(rows, shuffled, {**settings, "updateImages": bad}, True))
 rejected(lambda: update_batches(rows, shuffled, {**settings, "parent": None}, True))

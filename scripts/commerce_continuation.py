@@ -37,6 +37,10 @@ def bind_parent(settings, loaded):
 
 def update_batches(original, shuffled, settings, paired):
     """Map gradient pairs to full-pool indices. Preserve the full control and training panels."""
+    if "rehearsal" in settings and (settings["rehearsal"] != "verified-recall-v1"
+                                    or not settings.get("parentHead") or "updateImages" not in settings
+                                    or not isinstance(settings.get("recall"), list)):
+        raise ValueError("Invalid rehearsal plan")
     if "updateImages" not in settings:
         return list(product_pairs(shuffled)) if paired else [(i, None) for i in range(len(shuffled))]
     images = settings["updateImages"]
@@ -48,6 +52,15 @@ def update_batches(original, shuffled, settings, paired):
     if (len(chosen) != len(images) or len(slots) != len(images)
             or images != [row["image"] for row in original if row["image"] in chosen]):
         raise ValueError("Unverified update images")
+    if "rehearsal" in settings:
+        dims = {row["image"]: len(row["y"]) for row in original if row["image"] in chosen}
+        seen = set()
+        for item in settings["recall"]:
+            if (not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str)
+                    or type(item[1]) is not int or not 0 <= item[1] < dims.get(item[0], 0)
+                    or tuple(item) in seen):
+                raise ValueError("Unverified or omitted correction")
+            seen.add(tuple(item))
     return [(slots[a], None if b is None else slots[b]) for a, b in product_pairs([shuffled[i] for i in slots])]
 
 
