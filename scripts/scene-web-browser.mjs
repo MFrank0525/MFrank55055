@@ -106,7 +106,7 @@ export async function restoreTopic(page,url){
 
 // Input and submission are two distinct stages. Allow the page to settle,
 // then recheck the exact draft, topic and last message before sending once.
-export async function submit(page,url,prompt,expected,beforeSend,plan){
+export async function submit(page,url,prompt,expected,beforeSend,plan,draftState={}){
   const input=page.locator(editor);
   const check=async draft=>{
     const now=await inspect(page,url);
@@ -114,13 +114,23 @@ export async function submit(page,url,prompt,expected,beforeSend,plan){
     if(await input.inputValue()!==draft||await page.locator('input[type=file]').evaluateAll(items=>items.some(e=>e.files?.length))||
       await page.locator('[class*="attachment"]:visible,[class*="file-card"]:visible').count())throw Error("draft-changed");
   };
-  await check("");
-  const modes=plan?(await import("./teacher-mode-controls.mjs")).controls(page,()=>check("")):null;
-  if(plan)await applyMode(plan,modes);
-  await waitForAnalysis(page,"input");
-  await check("");
-  if(plan)await checkMode(plan,modes);
-  await input.fill(prompt,{timeout:5000});
+  const original=draftState.resumeDraft?prompt:"";
+  await check(original);
+  const modes=plan?(await import("./teacher-mode-controls.mjs")).controls(page,()=>check(original)):null;
+  if(draftState.resumeDraft){
+    // Never fill again, switch modes or alter a recovered draft.
+    if(plan)await checkMode(plan,modes);
+  }else{
+    if(plan)await applyMode(plan,modes);
+    await waitForAnalysis(page,"input");
+    await check("");
+    if(plan)await checkMode(plan,modes);
+    draftState.guard?.();
+    await input.fill(prompt,{timeout:5000});
+    if(await input.inputValue()!==prompt)throw Error("draft-changed");
+    draftState.filled?.();
+  }
+  draftState.guard?.();
   await waitForAnalysis(page,"submit");
   await check(prompt);
   if(page.url()!==url)throw Error("wrong-topic");

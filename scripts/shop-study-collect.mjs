@@ -3,7 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
-import {modelBusy} from "../dist/src/autolist/scene-priority-action.js";
+import {priorityReason} from "../dist/src/autolist/scene-priority-action.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
 import {chinaDay} from "../dist/src/autolist/shop-study-rules.js";
 import {clearCompassRetry,visitCompass,compassRetry} from "./shop-study-throttle.mjs";
@@ -16,12 +16,7 @@ export const root=path.join(os.homedir(),"MFrank55055-commerce");
 export const vault=path.join(os.homedir(),"MFrank55055-commerce-vault");
 export const read=f=>JSON.parse(fs.readFileSync(f,"utf8"));
 export function busy(base=root,scene=library,control="data/auto-listing/control"){
-  try{
-    const job=path.join(control,"auto-listing-controller-job.json");
-    return fs.existsSync(path.join(base,"pause"))||modelBusy(scene,120000)||
-      fs.existsSync(path.join(control,"doudian-browser-owner.json"))||
-      (fs.existsSync(job)&&!["completed","failed","cancelled"].includes(read(job).status));
-  }catch{return true}
+  return priorityReason(scene,120000,control,base)!=="idle";
 }
 
 export function active(){
@@ -32,14 +27,27 @@ export function active(){
     return true;
   }catch(e){return !["ENOENT","ESRCH"].includes(e.code)}
 }
+const checkpoints=new WeakMap();
+// A synchronous archive loop must be able to yield even while its event loop
+// is occupied. Only the owner of this worker's signal can cancel its work.
+export function checkBackground(signal){
+  if(!signal)return;
+  checkpoints.get(signal)?.();
+  signal.throwIfAborted();
+}
 export async function background(action,ms=480000){
   if(busy())return "busy";
   for(const dir of [root,vault])fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const leaseFile=path.join(root,"worker.lock");
   try{ acquireBrowserProfileLease({leaseFile}) }catch{return "busy"}
   const controller=new AbortController();
-  const timer=setInterval(()=>{if(busy())controller.abort()},250);
-  const timeout=setTimeout(()=>controller.abort(),ms);
+  const poll=()=>{if(busy())controller.abort()};
+  let due=0;
+  checkpoints.set(controller.signal,()=>{
+    if(performance.now()>=due){poll();due=performance.now()+100}
+  });
+  const timer=setInterval(poll,250);
+  const timeout=setTimeout(()=>controller.abort(new Error("worker-timeout")),ms);
   try{
     if(busy())return "busy";
     const result=await action(controller.signal);
@@ -47,7 +55,10 @@ export async function background(action,ms=480000){
   }catch(err){
     if(controller.signal.aborted)return "yielded";
     throw err;
-  }finally{clearInterval(timer);clearTimeout(timeout);releaseBrowserProfileLease({leaseFile})}
+  }finally{
+    checkpoints.delete(controller.signal);
+    clearInterval(timer);clearTimeout(timeout);releaseBrowserProfileLease({leaseFile});
+  }
 }
 
 export function save(rel,data){

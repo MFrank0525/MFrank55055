@@ -3,6 +3,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
 import {root,load} from "./shop-study-collect.mjs";
+import {captureLines} from "../dist/src/autolist/scene-capture-report.js";
+import {priorityLines} from "./learning-priority.mjs";
 import {library,digest} from "../dist/src/autolist/scene-learning.js";
 import {fields,evaluate,swappedProducts} from "./commerce-training-rules.mjs";
 import {sceneReviewLines} from "./commerce-scene-review.mjs";
@@ -180,10 +182,10 @@ export function writeReport(){
   const persisted=load("training/retained-base.json");
   const latest=load("training/latest-training.json");
   const verified=load("training/self-check.json");
-  const lines=["# 店铺主图专项学习核验","",...(alert?[]:collection(seq)),
+  const lines=["# 店铺主图专项学习核验","",...section("学习优先级",()=>priorityLines(root)),...(alert?[]:collection(seq)),
     "已完成 "+(seq?.completed.length??0)+" 家店。"+(seq?.code?"当前为 "+seq.code+" 店。":"")+
     (alert?"平台采集暂停，保留店序。飞书通知"+({sent:"已收到接口回执",retry:"等待重试",acknowledged:"已进入人工核对"}[alert.status]??"待发送")+"。离线训练只读本机已有证据。":""),
-    "", quality?"本地独立文字识别已核对 "+(quality.total-quality.remaining)+" 张去重原图。其中 "+counts.reduce((s,r)=>s+r.usable,0)+" 张通过初筛，"+counts.reduce((s,r)=>s+r.disputed,0)+" 张暂不使用，"+quality.remaining+" 张待核。":"等待独立文字识别。",
+    "",...section("生产学习收据",()=>captureLines(library)),"", quality?"本地独立文字识别已核对 "+(quality.total-quality.remaining)+" 张去重原图。其中 "+counts.reduce((s,r)=>s+r.usable,0)+" 张通过初筛，"+counts.reduce((s,r)=>s+r.disputed,0)+" 张暂不使用，"+quality.remaining+" 张待核。":"等待独立文字识别。",
     ...(quality?.second?["","对近期成交的疑点图另行复看。修正并再验通过 "+quality.second.approved+" 张，仍有疑点 "+quality.second.unconfirmed+" 张，待复看 "+quality.second.waiting+" 张，稍后重试 "+quality.second.deferred+" 张。"]:[]),
     ...(quality?.archive?["","空闲时复查本地存量图。新增确认 "+quality.archive.approved+" 张，仍有疑点 "+quality.archive.unconfirmed+" 张，待复看 "+quality.archive.waiting+" 张，稍后重试 "+quality.archive.deferred+" 张。没有近期成交证据的图只用于学习结构。"]:[]),
     "", "最近任务为"+(states[pending?.status]??pending?.status??"尚未训练")+"。"+

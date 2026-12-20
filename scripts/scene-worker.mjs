@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import {requestPower} from "./commerce-awake.mjs";
 import path from "node:path";
-import {execFileSync} from "node:child_process";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {priorityGate} from "./learning-priority.mjs";
 import {fileURLToPath} from "node:url";
 import {library} from "../dist/src/autolist/scene-learning.js";
 import {atomicWriteJson} from "../dist/src/utils/atomic-file.js";
@@ -74,10 +76,12 @@ export async function pendingNotice(dir,send=async()=> (await import("./shop-stu
   return runStage(dir,"alert",send);
 }
 
-async function scheduledPass(service){
+export async function scheduledPass(service){
   // Relay a pending hold even if the browser or local model modules fail to initialize.
   await pendingNotice(service);
   // Manual read-only batches and the scheduled teacher must not operate in parallel.
+  const defer=(heartbeat=false)=>priorityGate(service,library,heartbeat);
+  if(await defer(true))return "deferred";
   const {active,background}=await import("./shop-study-collect.mjs");
   if(active())return;
   // Isolate Chrome failures and missing browser dependencies from local learning.
@@ -112,31 +116,38 @@ async function scheduledPass(service){
       }
       return status;
     },120000));
+    if(await defer())return "deferred";
     // Keep the response window short. Only a small, serial cover batch fits between two web reads.
     if(nextReview||["restored","waiting","settling"].includes(teacher)){
       await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick({short:true}));
-      (await import("./commerce-report.mjs")).writeReport();
+      if(!await defer())(await import("./commerce-report.mjs")).writeReport();
       return;
     }
   } catch {
     console.warn("DeepSeek teacher unavailable. Local learning continues.");
   }
+  if(await defer())return "deferred";
   try {
     const {drainCompass}=await import("./scene-attribution.mjs");
     if(drainCompass(library)==="needs-review")console.warn("Review the local Compass inbox receipt");
   } catch(error) {
     console.warn("Compass evidence unavailable", String(error).slice(0,180));
   }
+  if(await defer())return "deferred";
   try{
     await tick(library);
+    if(await defer())return "deferred";
     const outdated=Math.max(...["cases","feedback","pending","web-teacher/questions"].map(d=>modified(path.join(library,d))))>modified(path.join(library,"场景复核.html"));
-    if(outdated&&!modelBusy(library))execFileSync(process.execPath,["scripts/scene-learning.mjs","review"],{timeout:60000});
+    if(outdated)await background(signal=>promisify(execFile)(process.execPath,["scripts/scene-learning.mjs","review"],{signal,timeout:60000}));
   }catch(error){
     console.warn("Scene learning deferred",String(error).slice(0,180));
   }
+  if(await defer())return "deferred";
   const study=await runStage(service,"study",async()=> (await import("./shop-study-worker.mjs")).studyTick());
+  if(await defer())return "deferred";
   const offline=["complete","hold","backoff","login required","retry","waiting-compass"].includes(study);
   if(offline)await runStage(service,"local",async()=> (await import("./shop-study-worker.mjs")).reviewIdle());
+  if(await defer())return "deferred";
   await runStage(service,"specialist",async()=> (await import("./commerce-scheduler.mjs")).specialistTick({offline,study}));
 }
 
@@ -144,5 +155,8 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   const service=path.join(os.homedir(),"MFrank55055-commerce");
   await requestPower(service,"work");
   try{await scheduledPass(service)}
-  finally{await requestPower(service,"gap")}
+  finally{
+    await priorityGate(service,library,true);
+    await requestPower(service,"gap");
+  }
 }

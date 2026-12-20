@@ -33,6 +33,7 @@ import {
   MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT
 } from "./main-image-collage-action.js";
 import { library } from "./scene-learning.js";
+import { captureImages } from "./scene-capture-action.js";
 import { recordSceneImages } from "./scene-feedback-action.js";
 import { digestMainImagePromptSource, assertPromptWordRevisionMatches } from "./main-image-prompt-revision-rules.js";
 import { evaluateMainImageSquareRule } from "./main-image-shape-rules.js";
@@ -1012,13 +1013,15 @@ export async function generateMainImageAssets(options: {
         `Local vision scene adherence audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-    if (options.sceneCaseId) {
-      try {
-        const set = recordSceneImages(library, options.sceneCaseId, {
-          batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
-          taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
-          prompts: options.scenePrompts, qualityReport
-        }, stagedFiles.map(item => {
+    try {
+      const source = {
+        batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
+        taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
+        prompts: options.scenePrompts, qualityReport
+      };
+      const report = sceneReport;
+      sceneImageSet = captureImages(library, source, options.sceneCaseId, caseId =>
+        recordSceneImages(library, caseId, source, stagedFiles.map(item => {
           const prompt = rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % options.mainImageExpectedCount + 1];
           const paid = readPaidImageSlotRecord({ productDir, slot: item.imageIndex });
           if (paid?.state !== "completed" || paid.promptDigest !== sha256Text(prompt)) {
@@ -1028,12 +1031,11 @@ export async function generateMainImageAssets(options: {
             slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
             prompt, imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
           };
-        }), sceneReport);
-        sceneImageSet = set;
-        options.onProgress?.("Local scene feedback image set: " + set);
-      } catch (error) {
-        options.onProgress?.("Scene feedback unavailable: " + String(error));
-      }
+        }), report));
+      if (sceneImageSet) options.onProgress?.("Local scene feedback image set: " + sceneImageSet);
+      else options.onProgress?.("Scene feedback unavailable. Production continues.");
+    } catch {
+      console.warn("Scene feedback progress unavailable.");
     }
   }
 

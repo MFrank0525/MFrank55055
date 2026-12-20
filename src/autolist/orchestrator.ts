@@ -1,3 +1,5 @@
+import { foreground } from "./scene-priority-action.js";
+import { library } from "./scene-learning.js";
 import { sha256File } from "./paid-image-submission-ledger.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -1046,6 +1048,11 @@ async function executeTaskChain(
 export async function runAutoListingJob(jobFile: AutoListingJobFile): Promise<AutoListingRunResult> {
   assertRuleTextIntegrity();
   const resolved = resolveAutoListingJob(jobFile);
+  const run = () => runResolvedListing(resolved);
+  return resolved.input.simulateOnly ? run() : foreground(library, run);
+}
+
+async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListingJob>): Promise<AutoListingRunResult> {
   const runId = path.basename(resolved.runtimeDir);
   const startedAt = new Date().toISOString();
   const logFile = path.join(resolved.runtimeDir, "logs", "run.log");

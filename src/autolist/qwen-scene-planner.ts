@@ -1,12 +1,12 @@
 import { advice } from "./shop-study-rules.js";
 import { loadIndex, withSpecialist } from "./shop-study-store-action.js";
-import { queueQuestion } from "./scene-web-queue.js";
+import { captureCase } from "./scene-capture-action.js";
 import {adapterCandidates} from "./scene-release.js";
 import { trialExample, type Trial } from "./scene-experience.js";
 import { foreground } from "./scene-priority-action.js";
 import { eligible, compete, ratePool, reviewPrompt, reviewSchema, type RatedScene } from "./scene-selection-rules.js";
 import { loadRanker } from "./scene-training.js";
-import { approvedCandidates, library, recall, saveCase, digest } from "./scene-learning.js";
+import { approvedCandidates, library, recall, digest } from "./scene-learning.js";
 import { assertSceneDemandCue, sceneDemandBrief, SCENE_SUPPORT_BRIEF } from "./scene-demand-rules.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -591,12 +591,7 @@ async function planScenes(options: {
         scenes:selected.map(x => x.scene), productName
       }))) : "",
       revision:sellingPointDigest, trial, challengers, reviewed, selected:selected.map(x => x.id), rejected};
-    try {
-      caseId=saveCase(root,evidence);
-      if(options.webTeaching && !options.simulateOnly && options.record && options.batch)
-        queueQuestion(root,caseId);
-    }
-    catch(error){console.warn("Scene learning archive unavailable. Skipping training for this task.",String(error));}
+    caseId=captureCase(root,evidence,!!options.webTeaching && !options.simulateOnly);
     if (selected.length !== 5) {
       fs.writeFileSync(rawFile,rawResponse,"utf8");
       throw new Error(`No five distinct qualified scenes after review. Case ${caseId??"unarchived"}`);

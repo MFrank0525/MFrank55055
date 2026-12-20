@@ -1,3 +1,5 @@
+import { foreground } from "../autolist/scene-priority-action.js";
+import { library } from "../autolist/scene-learning.js";
 import { findOriginalPaidImageRun } from "./auto-listing-paid-resume.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -1122,11 +1124,13 @@ async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   const text = rest.includes("--text");
   if (command === "start-new" || command === "start") {
-    await start("start_new_batch", rest.includes("--dry-run"), text);
+    if (rest.includes("--dry-run")) await start("start_new_batch", true, text);
+    else await foreground(library, () => start("start_new_batch", false, text));
     return;
   }
   if (command === "continue") {
-    await start("continue_current_batch", rest.includes("--dry-run"), text);
+    if (rest.includes("--dry-run")) await start("continue_current_batch", true, text);
+    else await foreground(library, () => start("continue_current_batch", false, text));
     return;
   }
   if (command === "status") {

@@ -5,6 +5,11 @@
 - 无法调出原页或只有接口报错时要明确告知，保留暂停和人工恢复入口。仅罗盘没有可见提示的接口限流，关闭后至少等一分钟，按平台要求延长等待，再在原店重试一次。
 - 每道 DeepSeek 老师题均按任务选择思考和搜索设置，核实实际模式后再发。商品需求分析、复杂场景和纠偏盲评优先深度思考。不得把店铺资料、题目答案或内部信息用于联网检索。
 
+# 生产优先与持续学习
+
+- 上架全程优先。生产中只做原有业务和质量检查，顺带保存案例、成图反馈和待复核问题。学习记录失败不能阻塞上架，也不能触发付费重试。
+- 上架开始或恢复时，后台采集、老师问答、复核、训练和备份让出资源，保留进度。空闲时由本地服务自动续学。没有合格新证据时不重复训练，不把运行时长、检查次数或参数变化当成能力提升。未通过独立验收的版本不得影响生产。
+
 # Repository Delivery Rules
 
 - After every project update, run the verification required by the auto-listing project rules, commit the verified source changes, and push the commit to the current GitHub main branch before reporting delivery complete.

@@ -19,6 +19,7 @@ export async function specialistTick({offline=false,study="idle"}={}){
   // A crash after saving a checkpoint must not let its successor skip the recovery drill.
   if(state?.key&&!trusted(load("training/self-check.json"),state)){
     await selfCheck();
+    if(active()||busy())return "busy";
     if(!trusted(load("training/self-check.json"),state)){
       save("training/enabled.json",{enabled:false});
       (await import("./commerce-report.mjs")).writeReport();
@@ -37,14 +38,17 @@ export async function specialistTick({offline=false,study="idle"}={}){
   if(!busy()&&!active()){
     try{
       await selfCheck();
+      if(active()||busy())return "busy";
       const {forwardTick}=await import("./commerce-forward.mjs");
       await forwardTick();
+      if(active()||busy())return "busy";
       const {refreshVotes}=await import("./commerce-bridge.mjs");
       await refreshVotes();
     }catch(error){
       save("training/enabled.json",{enabled:false});
       console.warn("Offline specialist unavailable",String(error).slice(0,180));
     }
+    if(active()||busy())return "busy";
     const {writeReport}=await import("./commerce-report.mjs");
     writeReport();
   }

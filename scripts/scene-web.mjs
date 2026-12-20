@@ -80,22 +80,52 @@ export function recoverableBallot(job,now){
     job.attempted>0&&job.attempted<=job.observed&&job.observed+5000<=job.heldAt&&job.heldAt<=now;
 }
 
+// Pause only the time budget for an already dispatched ticket. The original
+// attempt timestamp and identity remain part of the immutable delivery proof.
+const interrupted=signal=>signal?.aborted&&signal.reason?.message!=="worker-timeout";
+function recordYield(dir,job,now){
+  if(job.phase!=="waiting"||!job.attempted||job.productionPauseAt!==undefined)return;
+  const start=job.resumeTime??job.attempted;
+  if(!Number.isSafeInteger(now)||now<start||now-start>15*60_000)return;
+  atomicWriteJson(path.join(dir,"questions",job.key+".json"),{...job,productionPauseAt:now});
+}
+export function markTeacherYield(root,now=Date.now()){
+  const dir=webDirectory(root);
+  if(!fs.existsSync(path.join(dir,"questions"))||fs.existsSync(path.join(dir,"pause")))return "idle";
+  const lease={leaseFile:path.join(dir,"owner.json")};
+  try{acquireBrowserProfileLease(lease)}catch{return "busy"}
+  try{
+    const jobs=webJobs(root).filter(j=>j.phase==="waiting"||j.phase==="held");
+    if(jobs.length!==1||jobs[0].phase!=="waiting")return "idle";
+    recordYield(dir,jobs[0],now);
+    return "yielded";
+  }finally{releaseBrowserProfileLease(lease)}
+}
+
 // One read-only confirmation for an observed ballot. Never let this callback
 // navigate or pick up a new ticket if the queue changed while disconnected.
 export async function settleReply(root,io=services,signal,wait=delay){
   const waiting=webJobs(root).filter(j=>j.phase==="waiting");
   const job=waiting[0];
   if(waiting.length!==1||!job.observed||!job.replyHash||!job.attempted)return "idle";
-  await wait(5000+analysisDelay(),undefined,{signal});
-  if(signal?.aborted)return "yielded";
+  try{await wait(5000+analysisDelay(),undefined,{signal})}
+  catch(error){if(!signal?.aborted)throw error}
+  if(signal?.aborted){
+    if(interrupted(signal))markTeacherYield(root,io.now());
+    return "yielded";
+  }
   return webTick(root,io,signal,job);
 }
 
 // A pass sends OR reads one message. Between passes Chrome stays open without a connection.
 export async function webTick(root,io=services,signal,observed){
   const dir=webDirectory(root);
-  const paused=()=>signal?.aborted||fs.existsSync(path.join(dir,"pause"));
+  const paused=()=>fs.existsSync(path.join(dir,"pause"));
   if(paused()||!fs.existsSync(path.join(dir,"questions")))return "idle";
+  if(signal?.aborted){
+    if(interrupted(signal))markTeacherYield(root,io.now());
+    return "yielded";
+  }
   const lease={leaseFile:path.join(dir,"owner.json")};
   acquireBrowserProfileLease(lease);
   try{
@@ -103,18 +133,28 @@ export async function webTick(root,io=services,signal,observed){
     const held=jobs.filter(j=>j.phase==="held"),waiting=jobs.filter(j=>j.phase==="waiting");
     const recovering=held.length===1&&!waiting.length&&recoverableBallot(held[0],io.now());
     if((held.length&&!recovering)||waiting.length>1)return "held";
-    // An unsent practice ballot never owns the conversation. A submitted
-    // question or any hold always keeps its place, including during backoff.
-    const job=held[0]??waiting[0]??jobs.find(j=>j.phase==="ready"&&!unsentPair(j))??jobs.find(unsentPair);
+    // An unfinished draft owns the editor. Never let a newer question overwrite it.
+    const draft=jobs.find(j=>j.phase==="ready"&&j.draftProof);
+    const job=held[0]??waiting[0]??draft??jobs.find(j=>j.phase==="ready"&&!unsentPair(j))??jobs.find(unsentPair);
     if(!job)return "idle";
     if(observed&&(job.phase!=="waiting"||!job.attempted||!job.replyHash||
         ["key","ticket","attempted","topic","observed","replyHash"].some(k=>job[k]!==observed[k])))return "idle";
-    if(job.retryAt && job.retryAt>io.now())return "backoff";
     const save=changes=>{
       Object.assign(job,changes);
       atomicWriteJson(path.join(dir,"questions",job.key+".json"),job);
     };
-    let attached=false;
+    const yieldNow=Error("teacher-yield");
+    const guard=()=>{
+      if(paused())throw Error("manual-interruption");
+      if(signal?.aborted||modelBusy(root,120000))throw yieldNow;
+    };
+    if(job.phase==="waiting"&&job.productionPauseAt!==undefined){
+      const start=job.resumeTime??job.attempted,at=job.productionPauseAt,now=io.now();
+      const elapsed=Number.isSafeInteger(at)&&at>=start&&at<=now?now-at:0;
+      save({productionPauseAt:undefined,resumeTime:start+elapsed,productionWaitMs:(job.productionWaitMs??0)+elapsed});
+    }
+    if(job.retryAt && job.retryAt>io.now())return "backoff";
+    let attached=false,submission;
     try{
       const url=binding(root);
       if(!url)return "unbound";
@@ -134,21 +174,23 @@ export async function webTick(root,io=services,signal,observed){
       return await io.withTab(async page=>{
         attached=true;
         if(io.withTab===withTab)markAnalysis(page,async(_page,timing)=>{
-          if(paused())throw Error("manual-interruption");
-          save({timing:[...(job.timing??[]),timing].slice(-12)});
+          guard();
+          // A preempted delay is not evidence of a submission.
+          if(timing.step==="submit")submission=timing;
+          else save({timing:[...(job.timing??[]),timing].slice(-12)});
         });
-        if(paused())return "idle";
+        guard();
         // Home after a browser restart is recoverable once per question.
         // Never replace a chat. Re-read and verify on a separate worker pass.
         if(observed&&io.restoreTopic&&page.url()===origin+"/")return "waiting";
-        if(io.restoreTopic && page.url()===origin+"/" && !job.restoreAttempted){
+        if(io.restoreTopic && !job.draftProof && page.url()===origin+"/" && !job.restoreAttempted){
           save({restoreAttempted:true});
           await io.restoreTopic(page,url);
           return "restored";
         }
         const state=await io.inspect(page,url);
         if(!recovering&&job.connectionFailures)save({connectionFailures:0,retryAt:0,reason:null});
-        if(paused())return "idle";
+        guard();
         if(job.phase==="ready"){
           const last=jobs.find(j=>j.kind==="commerce"&&j.phase==="rejected"&&!j.format&&j.topic===digest(url)&&
             j.replyHash===digest(state.replyText??state.last)&&state.previous.includes(j.ticket));
@@ -157,12 +199,16 @@ export async function webTick(root,io=services,signal,observed){
           if(!state.answer||state.generating||!state.last||state.last.includes(ticket)||state.previous.includes(ticket))
             throw Error("not-ready");
           const plan=jobMode(job);
+          const proof=digest(JSON.stringify([job.key,url,ticket,prompt,state.count,state.previous,state.last]));
+          if(job.draftProof&&proof!==job.draftProof)throw Error("draft-changed");
           await io.submit(page,url,prompt,state,mode=>{
-            if(paused())throw Error("manual-interruption");
+            guard();
             if((io.submit===submit||mode)&&(!mode||Object.keys(plan).some(k=>mode[k]!==plan[k])))throw Error("mode-unavailable");
             save({phase:"waiting",connectionFailures:0,retryAt:0,reason:null,ticket,attempted:io.now(),topic:digest(url),
-              ...(mode?{mode:plan}:{}),baseline:digest(state.last)});
-          },plan);
+              ...(submission?{timing:[...(job.timing??[]),submission].slice(-12)}:{}),
+              ...(mode?{mode:plan}:{}),baseline:digest(state.last),draftProof:undefined});
+          },plan,{resumeDraft:job.draftProof===proof,guard,filled:()=>save({draftProof:proof})});
+          if(signal?.aborted||modelBusy(root,120000))throw yieldNow;
           return "waiting";
         }
         if(!job.attempted || !job.ticket || !job.baseline)throw Error("missing-receipt");
@@ -211,6 +257,10 @@ export async function webTick(root,io=services,signal,observed){
         return "received";
       });
     }catch(error){
+      if(error===yieldNow){
+        if(!signal?.aborted||interrupted(signal))recordYield(dir,job,io.now());
+        return "yielded";
+      }
       // Retry an absent transport only before the page callback starts. A send
       // whose acknowledgement is unknown must stay behind the manual hold.
       if (!attached && error.message==="browser-unavailable" &&

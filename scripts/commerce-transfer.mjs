@@ -24,7 +24,7 @@ export async function restoreTest(signal,key,foreign){
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),"commerce-replay-"));
   try{
     const target=path.join(temp,"recovered");
-    const count=restore(vault,s.manifest,target);
+    const count=restore(vault,s.manifest,target,signal);
     const files=inventory(target);
     const folder=path.join(target,"commerce","runs",run);
     const saved=read(path.join(folder,"report.json"));

@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {library} from "../dist/src/autolist/scene-learning.js";
 import {atomicWriteFile} from "../dist/src/utils/atomic-file.js";
-import {vault,background,save as record} from "./shop-study-collect.mjs";
+import {vault,background,checkBackground,save as record} from "./shop-study-collect.mjs";
 
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const valid=k=>/^[0-9a-f]{64}$/.test(k);
@@ -21,12 +21,12 @@ function checked(dir,key){
   return bytes;
 }
 const sections=["commerce/runs","adapters","comparisons","datasets","learning/cases","learning/feedback","learning/experience",
-  "learning/lessons","learning/practice","learning/images","learning/second-review","learning/exams","learning/rankers",
+  "learning/lessons","learning/practice","learning/images","learning/production-capture","learning/second-review","learning/exams","learning/rankers",
   "learning/compass","learning/release.json","learning/image-training","learning/outcomes"];
 export function archive(src,dest,signal){
   const records=[];
   function visit(rel){
-    signal?.throwIfAborted();
+    checkBackground(signal);
     const f=path.join(src,rel);
     if(!fs.existsSync(f)||/secret|cookie|credential|token|profile|\.tmp$/i.test(rel))return;
     const stat=fs.lstatSync(f);
@@ -39,11 +39,12 @@ export function archive(src,dest,signal){
   return save(path.join(dest,"manifests"),Buffer.from(JSON.stringify(records)));
 }
 
-export function restore(dest,key,target){
+export function restore(dest,key,target,signal){
   const records=JSON.parse(checked(path.join(dest,"manifests"),key));
   if(fs.existsSync(target))throw Error("restore to a new directory only");
   fs.mkdirSync(target,{mode:0o700});
   for(const [rel,id] of records){
+    checkBackground(signal);
     if(!path.resolve(target,rel).startsWith(path.resolve(target)+path.sep))throw Error("bad path");
     atomicWriteFile(path.join(target,rel),checked(path.join(dest,"objects"),id));
   }
@@ -55,7 +56,7 @@ export function repairMissing(home,dest,key,signal){
   const records=JSON.parse(checked(path.join(dest,"manifests"),key));
   const missing=[];
   for(const [rel,id] of records){
-    signal?.throwIfAborted();
+    checkBackground(signal);
     if(!/^(?:adapters|commerce\/runs)\/[a-f0-9]{64}\/(?:(?:adapter|initial|readout)\.safetensors|(?:manifest|report|settings|dataset|replay|evaluation)\.json)$/.test(rel))continue;
     const file=path.join(home,rel);
     if(fs.existsSync(file)){
@@ -66,7 +67,7 @@ export function repairMissing(home,dest,key,signal){
     }
   }
   for(const [file,id] of missing){
-    signal?.throwIfAborted();
+    checkBackground(signal);
     const bytes=checked(path.join(dest,"objects"),id);
     fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
     const tmp=fs.mkdtempSync(path.join(path.dirname(file),".restore-"));
