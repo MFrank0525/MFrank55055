@@ -140,18 +140,7 @@ async function runRecoveredRawCategory(category) {
   });
 }
 
-const recovered = await runRecoveredRawCategory("医疗器械");
-assert.equal(recovered.generatedFiles.length, 20);
-assert.deepEqual(
-  recovered.generatedFiles.map((item) => path.basename(item.shopFolder).slice(0, 2)),
-  twentyShopCodes
-);
-assert.deepEqual(
-  recovered.generatedFiles.map(
-    (item) => getShopSpecs().find((shop) => path.basename(item.imageFile).includes(shop.watermarkText))?.watermarkText || ""
-  ),
-  getShopSpecs().map((shop) => shop.watermarkText)
-);
+await assert.rejects(() => runRecoveredRawCategory("医疗器械"), /prior output without its payment record/);
 
 assert.deepEqual(resolveOpenAiCompatibleGeneratedImageIndex({ imageIndexOffset: 1, localImageIndex: 1 }), {
   absoluteImageIndex: 2,

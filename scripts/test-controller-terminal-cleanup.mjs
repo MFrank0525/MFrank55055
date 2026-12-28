@@ -150,7 +150,7 @@ for (const transition of [
 const supervisorSource = fs.readFileSync(new URL("../src/cli/auto-listing-supervisor.ts", import.meta.url), "utf8");
 assert.match(
   supervisorSource,
-  /atomicWriteJson\(batchTransitionFile, transitionEvidence\);[\s\S]*fs\.copyFileSync\(refresh\.outFile, feishuProductDataFile\);[\s\S]*synchronizeControllerJobOwnership\(refreshedBatch\.fingerprint, "full"\);[\s\S]*finally \{[\s\S]*fs\.rmSync\(batchTransitionFile, \{ force: true \}\);/,
+  /atomicWriteJson\(batchTransitionFile, transitionEvidence\);[\s\S]*promoteFeishuListingCandidate\(\{ rootDir, canonicalFile: feishuProductDataFile, candidateFile: refresh\.outFile \}\);[\s\S]*synchronizeControllerJobOwnership\(refreshedBatch\.fingerprint, "full"\);[\s\S]*finally \{[\s\S]*fs\.rmSync\(batchTransitionFile, \{ force: true \}\);/,
   "the supervisor must bracket canonical cache activation and ownership transfer with transition evidence"
 );
 const statusSource = fs.readFileSync(new URL("../src/cli/auto-listing-controller-status.ts", import.meta.url), "utf8");

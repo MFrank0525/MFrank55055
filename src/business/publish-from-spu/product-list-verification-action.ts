@@ -1,4 +1,6 @@
+import { markAnalysis, waitForAnalysis } from "../../browser/analysis-pace.js";
 import { assertDoudianAccess } from "../../browser/doudian-access-action.js";
+import { rethrowDoudianHold } from "../../browser/doudian-access-rules.js";
 import path from "node:path";
 import type { Locator } from "playwright";
 import { getWorkspacePage, launchPersistentBrowser } from "../../browser/launch.js";
@@ -127,9 +129,12 @@ async function clickAllTab(page: Awaited<ReturnType<typeof getWorkspacePage>>): 
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await dismissProductListBlockingOverlays(page);
+    await waitForAnalysis(page, "查看全部商品");
+    await assertDoudianAccess(page);
     try {
       await allTab.click({ timeout: 8000 });
       for (let readback = 0; readback < 15; readback += 1) {
+        await assertDoudianAccess(page);
         if ((await allTab.getAttribute("aria-selected").catch(() => null)) === "true") {
           return;
         }
@@ -137,6 +142,7 @@ async function clickAllTab(page: Awaited<ReturnType<typeof getWorkspacePage>>): 
       }
       lastError = new Error("Doudian product status 全部 tab click did not produce selected-state readback.");
     } catch (error) {
+      rethrowDoudianHold(error);
       lastError = error;
     }
   }
@@ -189,6 +195,8 @@ async function dismissProductListBlockingOverlays(
       if (!acknowledgeButton) {
         throw new Error("Product list is blocked by 商品质量分优化预警 dialog, but it has no unique safe 知道了 button.");
       }
+      await waitForAnalysis(page, "关闭质量提示");
+      await assertDoudianAccess(page);
       await acknowledgeButton.click({ timeout: 8000 });
       for (let readback = 0; readback < 20 && await resolveQualityScoreWarningAcknowledgement(page); readback += 1) {
         await page.waitForTimeout(200);
@@ -230,6 +238,8 @@ async function dismissProductListBlockingOverlays(
       if (closeIndex === undefined) {
         throw new Error("Known category-misplacement warning has no unique safe close control.");
       }
+      await waitForAnalysis(page, "关闭商品列表提示");
+      await assertDoudianAccess(page);
       await controls.nth(closeIndex).click({ timeout: 8000 });
       await warning.waitFor({ state: "hidden", timeout: 8000 });
       await page.waitForTimeout(350);
@@ -247,6 +257,8 @@ async function dismissProductListBlockingOverlays(
       if ((await closeButton.count()) !== 1) {
         throw new Error("Product list is blocked by 属性自动优化 dialog, but its safe Close button is not unique.");
       }
+      await waitForAnalysis(page, "关闭商品列表弹窗");
+      await assertDoudianAccess(page);
       await closeButton.click({ timeout: 8000 });
       await page.waitForTimeout(350);
       continue;
@@ -296,6 +308,8 @@ async function clickProductListSearch(
     throw new Error("Product list title query button is not unique inside its search form.");
   }
   await dismissProductListBlockingOverlays(page);
+  await waitForAnalysis(page, "提交商品查询");
+  await assertDoudianAccess(page);
   await queryButton.click({ timeout: 8000 });
 }
 
@@ -354,7 +368,7 @@ async function waitForProductListQuerySettlement(
       `emptyStates=${visibleEmptyStates}`,
       `loading=${visibleLoadingIndicators}`
     ].join(",");
-    if (queryMatches && Number.isFinite(count) && count === 0 && visibleEmptyStates > 0) {
+    if (queryMatches && Number.isFinite(count) && count === 0 && visibleEmptyStates > 0 && visibleLoadingIndicators === 0) {
       stableEmptyEvidenceCount += 1;
       if (stableEmptyEvidenceCount >= 3) {
         return { countText };
@@ -385,10 +399,14 @@ export async function verifyPublishedProductInDoudianList(input: {
     throw new Error("Doudian list verification requires a non-empty product title.");
   }
 
-  const context = await launchPersistentBrowser();
-  const page = await getWorkspacePage(context, "shop");
+  const beforeNavigation = (page: Awaited<ReturnType<typeof getWorkspacePage>>) => waitForAnalysis(page, "打开抖店工作台");
+  const context = await launchPersistentBrowser(beforeNavigation);
+  const page = await getWorkspacePage(context, "shop", beforeNavigation);
+  const stopPacing = markAnalysis(page);
   try {
     const shopName = await ensureShopContext(page, input.runtimeDir, input.shopFolder);
+    await waitForAnalysis(page, "打开商品列表");
+    await assertDoudianAccess(page);
     await page.goto(PRODUCT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 60000 });
     await page.waitForTimeout(1800);
     await dismissProductListBlockingOverlays(page);
@@ -403,6 +421,7 @@ export async function verifyPublishedProductInDoudianList(input: {
         .getByPlaceholder("请输入商品名称/商品ID/商家编码，多条可用逗号隔开")
         .filter({ visible: true })
     );
+    await waitForAnalysis(page, "输入商品查询词");
     await assertDoudianAccess(page);
     await searchInput.fill(title, { timeout: 15000 });
     await clickProductListSearch(page, searchInput);
@@ -451,6 +470,7 @@ export async function verifyPublishedProductInDoudianList(input: {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${message} failureScreenshot=${failureScreenshot || "missing"}`);
   } finally {
+    stopPacing();
     await context.close().catch(() => {});
   }
 }

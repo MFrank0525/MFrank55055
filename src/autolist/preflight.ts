@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadFeishuProductRecords } from "./feishu-products.js";
 import { getProductCategoryPlan, getShopSpecs, shopCodeFromFolder } from "./product-category.js";
+import { planListingTargets } from "./listing-source-preflight.js";
+import type { FeishuProductRecord } from "../feishu/types.js";
 import type { AutoListingPreflightSummary, AutoListingResolvedJob } from "./types.js";
 
 function countImageFiles(dir: string): number {
@@ -31,28 +33,28 @@ function listShopCodes(dir: string): Set<string> {
   );
 }
 
-function expectedShopCodes(resolved: AutoListingResolvedJob): string[] {
-  if (!resolved.input.feishuProductDataFile) {
-    return getShopSpecs().map((shop) => shop.shopCode);
-  }
-  return [
-    ...new Set(
-      loadFeishuProductRecords(resolved.input.feishuProductDataFile).flatMap((record) =>
-        getProductCategoryPlan(record.productCategory).shopCodes
-      )
-    )
-  ].sort();
+function expectedShopCodes(records: FeishuProductRecord[] | undefined): string[] {
+  if (!records) return getShopSpecs().map((shop) => shop.shopCode);
+  return [...new Set(records.flatMap((record) => getProductCategoryPlan(record.productCategory).shopCodes))].sort();
 }
 
 export function buildAutoListingPreflightSummary(resolved: AutoListingResolvedJob): AutoListingPreflightSummary {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const sourceImages = resolved.input.feishuProductDataFile
-    ? loadFeishuProductRecords(resolved.input.feishuProductDataFile).length
-    : countImageFiles(resolved.input.feishuImageDir);
+  const records = resolved.input.feishuProductDataFile
+    ? loadFeishuProductRecords(resolved.input.feishuProductDataFile)
+    : undefined;
+  const sourceImages = records?.length ?? countImageFiles(resolved.input.feishuImageDir);
+  for (const record of records || []) {
+    try {
+      planListingTargets(record);
+    } catch (error) {
+      errors.push(`飞书商品 ${record.recordId} 付费前校验失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const shops = countShopFolders(resolved.input.shopRootDir);
   const actualShopCodes = listShopCodes(resolved.input.shopRootDir);
-  const missingShopCodes = expectedShopCodes(resolved).filter((shopCode) => !actualShopCodes.has(shopCode));
+  const missingShopCodes = expectedShopCodes(records).filter((shopCode) => !actualShopCodes.has(shopCode));
 
   if (!resolved.input.simulateOnly) {
     warnings.push(

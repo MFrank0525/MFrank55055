@@ -445,7 +445,7 @@ export type AutoListingControllerStartAfterFeishuRefreshInput = {
 
 export type AutoListingControllerStartAfterFeishuRefreshDecision =
   | "start_new_or_pending_batch"
-  | "rerun_current_batch";
+  | "report_complete";
 
 export type AutoListingControllerLaunchIntent = "start_new_batch" | "continue_current_batch";
 
@@ -500,15 +500,8 @@ export function resolveAutoListingControllerLaunchPolicy(intent: AutoListingCont
   allowHistoricalResume: boolean;
   forceFullFlow: boolean;
 } {
-  if (intent === "start_new_batch") {
-    return {
-      refreshBeforeSelection: true,
-      allowHistoricalResume: false,
-      forceFullFlow: true
-    };
-  }
   return {
-    refreshBeforeSelection: false,
+    refreshBeforeSelection: intent === "start_new_batch",
     allowHistoricalResume: true,
     forceFullFlow: false
   };
@@ -531,11 +524,7 @@ export function resolveAutoListingControllerStartAfterFeishuRefresh(
   if (input.refreshedBatchChanged) {
     return "start_new_or_pending_batch";
   }
-  return "rerun_current_batch";
-}
-
-export function resolveAutoListingControllerDryRunStartDecision(intent: AutoListingControllerLaunchIntent = "start_new_batch") {
-  return intent === "continue_current_batch" ? "select_recovery" : "rerun_current_batch";
+  return input.refreshedBatchComplete ? "report_complete" : "start_new_or_pending_batch";
 }
 
 export type FullFlowContinuationReason = "initial_full" | "same_batch_pending" | "new_batch_after_refresh";

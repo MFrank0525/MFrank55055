@@ -2,6 +2,7 @@ import {
   isMainImageCollageRejectionReason,
   resolveMainImageCollageRetry
 } from "./main-image-collage-action.js";
+import type { PaidImageSlotRecord } from "./paid-image-submission-ledger.js";
 
 export const imageServiceWaitCeilingMs = 3 * 60 * 1000;
 export const videosBase64AcceptedTaskPollCeilingMs = 30 * 60 * 1000;
@@ -211,11 +212,26 @@ function submitFailureResponseProvesNoPaidTaskAccepted(message: string): boolean
 }
 
 export function submitTransportFailureProvesNoPaidTaskAccepted(message: string): boolean {
-  return (
-    /paid_submit_circuit_open_before_post|fetch failed|failed to fetch|network.*failed|ECONNRESET before response|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|request exceeded hard deadline|AbortError|aborted/i.test(
-      message
-    ) || submitFailureResponseProvesNoPaidTaskAccepted(message)
-  );
+  return /^paid_submit_circuit_open_before_post(?:[:\s]|$)/iu.test(message);
+}
+
+export function isUnconfirmedPaidSubmitTransportFailure(message: string): boolean {
+  return !submitTransportFailureProvesNoPaidTaskAccepted(message) &&
+    /fetch failed|failed to fetch|network.*failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket|request exceeded hard deadline|AbortError|aborted|submit transport failed/iu.test(message);
+}
+
+export function requiresSubmissionReconciliation(record: PaidImageSlotRecord): boolean {
+  if (record.state !== "failed_before_acceptance" || record.providerTaskId ||
+      record.providerResponseSummary || !isUnconfirmedPaidSubmitTransportFailure(record.reason || "")) return false;
+  const transitions = record.audit.map((entry) => entry.state);
+  const reconciled = record.replayDisposition === "replayable" &&
+    transitions.lastIndexOf("ambiguous") > transitions.lastIndexOf("reserved");
+  return !reconciled;
+}
+
+export function awaitingOriginalProviderTask(record: PaidImageSlotRecord): boolean {
+  return record.state === "failed_after_acceptance" && Boolean(record.providerTaskId) &&
+    /^videos-base64 accepted task stayed queued\/pending beyond /iu.test(record.reason || "");
 }
 
 export function resolveImageGenerationTransportRetryPolicy(configuredMaxRetries: number | undefined): ImageGenerationTransportRetryPolicy {
@@ -579,6 +595,9 @@ export function resolvePaidImageFixedSlotRecovery(input: {
   deferMs: number;
 } {
   const failureReason = input.failureReason || "";
+  if (/^videos-base64 accepted task stayed queued\/pending beyond /iu.test(failureReason)) {
+    return { action: "bubble", usePolicyCompatiblePrompt: false, deferMs: 0 };
+  }
   const unsafeReplay = isUnsafePaidImageReplayReason(failureReason);
   if (isMainImageCollageRejectionReason(failureReason) && !unsafeReplay) {
     const retry = resolveMainImageCollageRetry({ audit: input.audit });

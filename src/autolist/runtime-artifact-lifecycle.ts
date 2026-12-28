@@ -1,5 +1,11 @@
+import { runHasMainImageRecoveryEvidence } from "./resume-artifacts.js";
+import { randomUUID } from "node:crypto";
+import { isManifestEntryAcceptedForBatchCompletion, loadPublishManifest } from "./publish-manifest.js";
+import { readPublishAttemptState } from "./publish-attempt-state.js";
 import fs from "node:fs";
 import path from "node:path";
+
+export class ListingBatchTransitionBlocked extends Error {}
 
 interface RuntimeArtifactIdentity {
   feishuBatchFingerprint?: string;
@@ -30,26 +36,72 @@ function readRuntimeArtifactIdentity(runtimeDir: string): {
   return {};
 }
 
-export function removeInvalidRuntimeArtifactDirs(input: {
+export function runHasUnsettledPublish(runDir: string): boolean {
+  try {
+    const manifest = loadPublishManifest(runDir);
+    if (manifest.entries.some((entry) => entry.status === "published")) {
+      const state = readJson(path.join(runDir, "state.json")) as { status?: string } | undefined;
+      if (state?.status !== "completed") return true;
+    }
+    if (manifest.entries.some((entry) =>
+      !isManifestEntryAcceptedForBatchCompletion(entry) &&
+      entry.finalVerifyStatus !== "submit_rejected_confirmed"
+    )) return true;
+    const publishDir = path.join(runDir, "publish");
+    if (!fs.existsSync(publishDir)) return false;
+    return fs.readdirSync(publishDir, { withFileTypes: true }).some((entry) =>
+      entry.isDirectory() &&
+      readPublishAttemptState(path.join(publishDir, entry.name)) === "attempted_or_unknown" &&
+      !manifest.entries.some((result) => result.runtimeKey === entry.name &&
+        (isManifestEntryAcceptedForBatchCompletion(result) || result.finalVerifyStatus === "submit_rejected_confirmed"))
+    );
+  } catch {
+    return true;
+  }
+}
+
+export function archiveObsoleteRuntimeArtifacts(input: {
   runsDir: string;
+  archiveRoot: string;
+  ledgerRoot: string;
   currentBatchFingerprint: string;
   currentBusinessRuleFingerprint: string;
+  replaceCurrentSource?: boolean;
 }): string[] {
-  if (!fs.existsSync(input.runsDir)) return [];
-  const removed: string[] = [];
-  for (const entry of fs.readdirSync(input.runsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const runtimeDir = path.join(input.runsDir, entry.name);
-    const identity = readRuntimeArtifactIdentity(runtimeDir);
-    if (
-      identity.batchFingerprint !== input.currentBatchFingerprint ||
-      identity.businessRuleFingerprint !== input.currentBusinessRuleFingerprint
-    ) {
-      fs.rmSync(runtimeDir, { recursive: true, force: true });
-      removed.push(runtimeDir);
-    }
+  const obsoleteRuns = fs.existsSync(input.runsDir)
+    ? fs.readdirSync(input.runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
+        const dir = path.join(input.runsDir, entry.name);
+        return { dir, ...readRuntimeArtifactIdentity(dir) };
+      }).filter((run) => input.replaceCurrentSource || run.batchFingerprint !== input.currentBatchFingerprint ||
+        run.businessRuleFingerprint !== input.currentBusinessRuleFingerprint)
+    : [];
+  const blockedRun = obsoleteRuns.find((run) => {
+    if (runHasUnsettledPublish(run.dir)) return true;
+    const state = readJson(path.join(run.dir, "state.json")) as { status?: string } | undefined;
+    return state?.status !== "completed" && runHasMainImageRecoveryEvidence(run.dir);
+  });
+  if (blockedRun) {
+    throw new ListingBatchTransitionBlocked(`切批暂停：旧运行 ${path.basename(blockedRun.dir)} 有未核清的生图或发布记录，已保留原断点。`);
   }
-  return removed;
+  if (fs.existsSync(input.ledgerRoot)) {
+    const incompatibleBatches = new Set(obsoleteRuns.map((run) => run.batchFingerprint).filter(Boolean));
+    const blockedLedger = fs.readdirSync(input.ledgerRoot, { withFileTypes: true }).find((entry) =>
+      entry.isDirectory() && (
+        input.replaceCurrentSource || !entry.name.startsWith(`${input.currentBatchFingerprint}-`) ||
+        [...incompatibleBatches].some((batch) => entry.name.startsWith(`${batch}-`))
+      )
+    );
+    if (blockedLedger) throw new ListingBatchTransitionBlocked("切批暂停：旧付费账本仍在，已保留原账本供对账。");
+  }
+  if (!obsoleteRuns.length) return [];
+
+  const archiveDir = path.join(input.archiveRoot, `batch-transition-${randomUUID()}`);
+  fs.mkdirSync(archiveDir, { recursive: true });
+  return obsoleteRuns.map(({ dir }) => {
+    const target = path.join(archiveDir, path.basename(dir));
+    fs.renameSync(dir, target);
+    return target;
+  });
 }
 
 export function removeCompletedResumeJob(

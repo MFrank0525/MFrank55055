@@ -1,3 +1,4 @@
+import { runHasUnsettledPublish } from "./runtime-artifact-lifecycle.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -137,16 +138,13 @@ function collectRunDirs(runtimeRootDir: string): string[] {
     .map((entry) => path.join(runtimeRootDir, entry.name));
 }
 
-function runHasUnresolvedPublishBoundary(runDir: string): boolean {
-  const manifestFile = path.join(runDir, "publish-manifest.json");
-  if (!fs.existsSync(manifestFile)) return false;
+function runRequiresPreservation(runDir: string): boolean {
+  if (runHasUnsettledPublish(runDir)) return true;
   try {
-    const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8")) as { entries?: Array<Record<string, unknown>> };
-    return (manifest.entries || []).some((entry) =>
-      entry.status === "pending"
-      || entry.status === "failed"
-      || !isManifestEntryAcceptedForBatchCompletion(entry as never)
-    );
+    const state = JSON.parse(fs.readFileSync(path.join(runDir, "state.json"), "utf8")) as {
+      status?: string; tasks?: Array<{ status?: string }>;
+    };
+    return state.status !== "completed" || !state.tasks?.every((task) => task.status === "done");
   } catch {
     return true;
   }
@@ -168,7 +166,7 @@ export function cleanupStaleRunHistory(options: {
   }
 
   const runDirs = collectRunDirs(options.runtimeRootDir);
-  const unresolvedPublishRunDirs = runDirs.filter(runHasUnresolvedPublishBoundary);
+  const unresolvedPublishRunDirs = runDirs.filter(runRequiresPreservation);
   const targets = selectStaleRunHistoryTargets({
     runDirs,
     activeRunDir: options.activeRuntimeDir,

@@ -61,7 +61,6 @@ import {
   resolveAutoListingControllerRealtimeProgressSignal,
   resolveAutoListingControllerRuntimeStatus,
   resolveAutoListingControllerIdleStatus,
-  resolveAutoListingControllerDryRunStartDecision,
   resolveAutoListingControllerPublishGroupProgress,
   resolveAutoListingControllerPaidImageRecordId,
   shouldSuppressTerminalFailureBehindNewerProgress,
@@ -153,7 +152,7 @@ import {
   evaluateShopSwitchMenuState,
   evaluateShopTargetSelectionState,
   resolveProductListPreflightMode,
-  shouldRunPendingTargetProductListPreflight,
+  confirmsProductListIsEmpty,
   shouldRetryPublishFailure,
   shouldStopPublishBatchAfterFailure,
   evaluatePublishResult
@@ -171,7 +170,7 @@ const canonicalIdentity = {
   shopCode: "01",
   watermarkNo: 1
 };
-assert.equal(shouldRunPendingTargetProductListPreflight("known_sequence"), false);
+assert.equal(confirmsProductListIsEmpty({ found: false, countText: "共 0 条" }), true);
 assert.equal(
   isKnownCategoryModificationPublishPrompt({
     text: "系统提示：商品类目填写有误，建议修改为其他类目后再发布",
@@ -241,7 +240,7 @@ assert.equal(
   true,
   "Exact-title rows plus a positive count must settle even when an unrelated persistent spinner remains visible"
 );
-assert.equal(shouldRunPendingTargetProductListPreflight("unresolved_disorder"), true);
+assert.equal(confirmsProductListIsEmpty({ found: false, countText: "共 2 条" }), false);
 assert.equal(
   resolveProductListPreflightMode({
     requestedMode: undefined,
@@ -512,17 +511,17 @@ assert.doesNotMatch(
 );
 assert.match(
   publishSource,
-  /listVerification\?\.found === false[\s\S]*preserving uncertainty and refusing to replay publish/,
+  /else if \(confirmsProductListIsEmpty\(listVerification\)\)[\s\S]*preserving uncertainty and refusing to replay publish/,
   "A negative post-submit list lookup must preserve uncertainty without crossing the irreversible boundary again"
 );
 assert.match(
   publishSource,
-  /if \(!listVerification\)[\s\S]*finalVerifyStatus:\s*"submit_accepted_unconfirmed"[\s\S]*errorClass:\s*"final_publish_state_uncertain"/,
+  /if \(!listVerification\?\.found && !confirmsProductListIsEmpty\(listVerification\)\)[\s\S]*finalVerifyStatus:\s*"submit_accepted_unconfirmed"[\s\S]*errorClass:\s*"final_publish_state_uncertain"/,
   "An inconclusive post-submit list lookup must be converted to an unresolved boundary so later shops cannot run"
 );
 assert.match(
   publishSource,
-  /finalVerifyStatus === "submit_rejected_confirmed"[\s\S]*listVerification\.found === false[\s\S]*confirmed rejection plus negative exact-title list verification[\s\S]*runPublishFromSpuJob/,
+  /finalVerifyStatus === "submit_rejected_confirmed"[\s\S]*confirmsProductListIsEmpty\(listVerification\)[\s\S]*confirmed rejection plus negative exact-title list verification[\s\S]*runPublishFromSpuJob/,
   "Only an explicit platform rejection plus a negative exact-title list check may permit one controlled republish"
 );
 assert.match(
@@ -577,18 +576,18 @@ assert.match(
 );
 assert.match(
   publishSource,
-  /shouldRunPendingTargetProductListPreflight\(options\.productListPreflightMode\)[\s\S]*Preflight checking Doudian 全部 tab for an existing exact-title product[\s\S]*verifyPublishedProductInDoudianList[\s\S]*if \(listVerification\.found\)[\s\S]*finalVerifyStatus:\s*"list_verified"/,
-  "Pending-target exact-title preflight must run only through the unresolved-disorder rule gate"
+  /Preflight checking Doudian 全部 tab for an existing exact-title product[\s\S]*verifyPublishedProductInDoudianList[\s\S]*unresolved_disorder[\s\S]*!confirmsProductListIsEmpty\(listVerification\)[\s\S]*existing_listing_conflict[\s\S]*if \(verifiedDisorderRecovery\)[\s\S]*finalVerifyStatus:\s*"list_verified"/,
+  "A pending target needs a confirmed empty result, except for explicit disorder recovery of a verified existing listing"
 );
 assert.doesNotMatch(
   publishSource,
   /if \(!listCheckedNotFound\) \{\s*options\.assertNotPaused/,
-  "Known-sequence publish must not perform the old unconditional per-target product-list preflight"
+  "Publish retries must use the explicit title evidence gate"
 );
 assert.match(
   publishFromSpuSource,
-  /classifyAssets\(productFolder,\s*\{\s*feishuRecordId:\s*input\.metadata\?\.feishuRecordId\s*\}\)/s,
-  "Doudian publish asset classification must receive the current Feishu recordId"
+  /classifyAssets\(productFolder,\s*\{\s*feishuRecordId:\s*input\.metadata\?\.feishuRecordId,\s*lockedAssets:\s*input\.lockedAssets\s*\}\)/s,
+  "Doudian publish asset classification must receive the locked auto-listing inputs and retain record lookup for direct use"
 );
 assert.match(
   publishAssetsSource,
@@ -979,8 +978,8 @@ assert.match(
 );
 assert.match(
   hermesRunnerSource,
-  /decision === "rerun_current_batch"[\s\S]*archiveFreshRerunEvidence[\s\S]*clearCurrentBatchProcessedImages/,
-  "Every unchanged-batch 开始上架 must archive the paid-image ledger and old runtime evidence before starting fresh generation"
+  /runFeishuAssetsRefreshForStart[\s\S]*resolveAutoListingControllerStartAfterFeishuRefresh[\s\S]*"report_complete"/,
+  "A fresh start must protect existing completed coverage after refresh"
 );
 assert.match(
   hermesRunnerSource,
@@ -1223,7 +1222,7 @@ assert.doesNotMatch(
 );
 assert.match(
   hermesRunnerSource,
-  /launchPolicy\.refreshBeforeSelection[\s\S]*runFeishuAssetsRefreshForStart\(\)[\s\S]*const selected = selectCommand\(forceFullFlow, intent, dryRun\)/,
+  /launchPolicy\.refreshBeforeSelection[\s\S]*runFeishuAssetsRefreshForStart\(\)[\s\S]*const selected = selectCommand\(launchPolicy\.forceFullFlow \|\| !launchPolicy\.allowHistoricalResume, intent, dryRun\)/,
   "AutoListingController new-batch start must refresh Feishu before selecting any execution command"
 );
 assert.match(
@@ -1232,8 +1231,13 @@ assert.match(
   "Controller jobs must persist the exact selected Feishu batch fingerprint"
 );
 assert.match(
+  hermesRunnerSource,
+  /!dryRun && shouldClearPauseSignalOnAutoListingControllerStart\([\s\S]*fs\.rmSync\(pauseFile\)/,
+  "Dry-run must preserve the recorded pause signal"
+);
+assert.match(
   hermesSupervisorSource,
-  /shouldRefreshFeishuAssetsToCandidateCache[\s\S]*feishu-products\.refresh-candidate\.json[\s\S]*copyFileSync/,
+  /shouldRefreshFeishuAssetsToCandidateCache[\s\S]*feishu-products\.refresh-candidate\.json[\s\S]*promoteFeishuListingCandidate\(\{/,
   "AutoListingSupervisor post-completion Feishu refresh must write a candidate cache and only promote it after validation"
 );
 assert.match(
@@ -2894,7 +2898,7 @@ fs.mkdirSync(protectedPaidImageRunDir, { recursive: true });
 fs.mkdirSync(path.join(nestedPaidImageRunDir, "tasks/image-001/main-image-01/openai-compatible/raw"), { recursive: true });
 fs.mkdirSync(path.join(submittedLedgerRunDir, "tasks/image-001/paid-image-ledger/batch/record/slots"), { recursive: true });
 fs.mkdirSync(unresolvedPublishRunDir, { recursive: true });
-fs.writeFileSync(path.join(oldRunDir, "state.json"), "{}\n");
+fs.writeFileSync(path.join(oldRunDir, "state.json"), '{"status":"completed","tasks":[{"status":"done"}]}\n');
 fs.writeFileSync(path.join(activeRunDir, "state.json"), "{}\n");
 fs.writeFileSync(path.join(protectedPaidImageRunDir, "state.json"), "{}\n");
 fs.writeFileSync(
@@ -2916,7 +2920,7 @@ const staleRunCleanup = cleanupStaleRunHistory({
   cleanupAfterPublish: true,
   simulateOnly: false
 });
-assert.deepEqual(staleRunCleanup.removedPaths, [oldRunDir, nestedPaidImageRunDir, submittedLedgerRunDir]);
+assert.deepEqual(staleRunCleanup.removedPaths, [oldRunDir]);
 assert.equal(fs.existsSync(oldRunDir), false);
 assert.equal(fs.existsSync(activeRunDir), true);
 assert.equal(fs.existsSync(nonRunDir), true);
@@ -2924,13 +2928,13 @@ assert.equal(fs.existsSync(protectedPaidImageRunDir), true);
 assert.equal(fs.existsSync(unresolvedPublishRunDir), true);
 assert.equal(
   fs.existsSync(nestedPaidImageRunDir),
-  false,
-  "full-flow stale run cleanup must not permanently preserve an unrelated historical run merely because it contains raw images"
+  true,
+  "full-flow cleanup must preserve raw evidence without verified completion"
 );
 assert.equal(
   fs.existsSync(submittedLedgerRunDir),
-  false,
-  "project-level shared ledgers must own paid-task recovery; historical runtime ledgers must not permanently block run cleanup"
+  true,
+  "full-flow cleanup must preserve unsettled paid-task evidence"
 );
 const reusableArtifactRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "reusable-artifacts-"));
 fs.mkdirSync(path.join(reusableArtifactRuntimeDir, "tasks/image-001/paid-image-ledger/batch/record/slots"), { recursive: true });

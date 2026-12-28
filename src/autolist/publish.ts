@@ -9,7 +9,7 @@ import {
 } from "../business/publish-from-spu/product-list-verification-action.js";
 import {
   evaluatePublishResult,
-  shouldRunPendingTargetProductListPreflight,
+  confirmsProductListIsEmpty,
   shouldRetryPublishFailure
 } from "../business/publish-from-spu/publish-rules.js";
 import { logInfo } from "../utils/logger.js";
@@ -31,6 +31,7 @@ import {
 } from "./publish-manifest.js";
 import { readWorkbookRows } from "./xlsx-lite.js";
 import type { PublishFromSpuMetadata } from "../business/publish-from-spu/types.js";
+import type { assertPaidMainImageIntegrity } from "./paid-main-image-integrity.js";
 import type { ProductListPreflightMode } from "../business/publish-from-spu/publish-rules.js";
 import type { FeishuProductRecord } from "../feishu/types.js";
 import type { PublishTargetIdentity } from "./publish-identity.js";
@@ -401,6 +402,7 @@ export async function publishDistributedProducts(options: {
   distributedFolders: string[];
   productIdentity?: PublishProductIdentity;
   feishuProductRecord?: FeishuProductRecord;
+  verifiedMainImages?: ReturnType<typeof assertPaidMainImageIntegrity>;
   productListPreflightMode: ProductListPreflightMode;
   simulateOnly: boolean;
   assertNotPaused?: () => void;
@@ -719,7 +721,7 @@ export async function publishDistributedProducts(options: {
           (existingDecision.finalVerifyStatus === "submit_rejected_confirmed"
             || existingSummary.reviewedNegativeRetryApproved === true
             || existingSummary.reviewedCategoryValidationRetryApproved === true)
-          && listVerification.found === false
+          && confirmsProductListIsEmpty(listVerification)
         ) {
           if (existingSummary.reviewedCategoryValidationRetryApproved === true) {
             if (isCategoryValidationRetryConsumed(targetRuntimeDir, retryIdentity)) {
@@ -822,7 +824,7 @@ export async function publishDistributedProducts(options: {
         }
       }
     }
-    if (shouldRunPendingTargetProductListPreflight(options.productListPreflightMode)) {
+    {
       options.assertNotPaused?.();
       const preflightMessage = `Preflight checking Doudian 全部 tab for an existing exact-title product: ${path.basename(productFolder)} (${path.basename(shopFolder)})`;
       logInfo(preflightMessage);
@@ -832,7 +834,11 @@ export async function publishDistributedProducts(options: {
         shopFolder,
         title: metadata.title || ""
       });
-      if (listVerification.found) {
+      const verifiedDisorderRecovery = options.productListPreflightMode === "unresolved_disorder" && listVerification.found;
+      if (!verifiedDisorderRecovery && !confirmsProductListIsEmpty(listVerification)) {
+        throw new Error(`existing_listing_conflict: 发出最终发布前发现已有商品或待核对结果，目标 ${targetKey} 已暂停。`);
+      }
+      if (verifiedDisorderRecovery) {
         const message = `Read-only Doudian 全部 tab exact-title preflight found an existing product; publish mutation skipped: ${path.basename(productFolder)} (${path.basename(shopFolder)})`;
         markPublishResultListVerified(existingResultFile, listVerification);
         results.push({
@@ -865,6 +871,20 @@ export async function publishDistributedProducts(options: {
         continue;
       }
     }
+    const verifiedMainImage = options.verifiedMainImages?.get(path.resolve(productFolder));
+    if (!verifiedMainImage) throw new Error(`Publish requires a verified paid main image for ${productFolder}.`);
+    const publishInput = {
+      shopFolder,
+      productFolder,
+      mode: "run_publish_flow" as const,
+      metadata,
+      headless: false,
+      retryOnSystemError: true,
+      lockedAssets: {
+        ...verifiedMainImage,
+        whiteBackgroundFiles: options.feishuProductRecord.whiteBackgroundImages.flatMap(({ localFile }) => localFile ? [localFile] : [])
+      }
+    };
     const startMessage = `Publishing product folder: ${path.basename(productFolder)} (${path.basename(shopFolder)})`;
     logInfo(startMessage.replace(/^Publishing/, "publishing"));
     options.onProgress?.(startMessage);
@@ -884,14 +904,7 @@ export async function publishDistributedProducts(options: {
     initializePublishAttemptState(path.join(options.runtimeDir, "publish", runtimeKey));
 
     let publishResult = await runPublishFromSpuJob(
-      {
-        shopFolder,
-        productFolder,
-        mode: "run_publish_flow",
-        metadata,
-        headless: false,
-        retryOnSystemError: true
-      },
+      publishInput,
       {
         runId: `auto-listing-${runtimeKey}`,
         runtimeDir: path.join(options.runtimeDir, "publish", runtimeKey),
@@ -946,14 +959,7 @@ export async function publishDistributedProducts(options: {
         ...productIdentityFields
       });
       publishResult = await runPublishFromSpuJob(
-        {
-          shopFolder,
-          productFolder,
-          mode: "run_publish_flow",
-          metadata,
-          headless: false,
-          retryOnSystemError: true
-        },
+        publishInput,
         {
           runId: `auto-listing-${runtimeKey}-retry-${retryAttempt + 1}`,
           runtimeDir: path.join(options.runtimeDir, "publish", runtimeKey),
@@ -997,7 +1003,7 @@ export async function publishDistributedProducts(options: {
         options.onProgress?.(message);
       }
 
-      if (!listVerification) {
+      if (!listVerification?.found && !confirmsProductListIsEmpty(listVerification)) {
         decision = {
           safelyPublished: false,
           finalVerifyStatus: "submit_accepted_unconfirmed",
@@ -1021,7 +1027,7 @@ export async function publishDistributedProducts(options: {
           errorClass: "",
           issue: ""
         };
-      } else if (listVerification?.found === false) {
+      } else if (confirmsProductListIsEmpty(listVerification)) {
         if (
           decision.finalVerifyStatus === "submit_rejected_confirmed"
           && confirmedRejectionRetryAttempt < 1
@@ -1034,14 +1040,7 @@ export async function publishDistributedProducts(options: {
           clearCheckpoint(path.join(options.runtimeDir, "publish", runtimeKey));
           initializePublishAttemptState(path.join(options.runtimeDir, "publish", runtimeKey));
           publishResult = await runPublishFromSpuJob(
-            {
-              shopFolder,
-              productFolder,
-              mode: "run_publish_flow",
-              metadata,
-              headless: false,
-              retryOnSystemError: true
-            },
+            publishInput,
             {
               runId: `auto-listing-${runtimeKey}-confirmed-rejection-retry-${confirmedRejectionRetryAttempt}`,
               runtimeDir: path.join(options.runtimeDir, "publish", runtimeKey),

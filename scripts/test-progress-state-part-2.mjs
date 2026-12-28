@@ -63,7 +63,6 @@ import {
   resolveAutoListingControllerRealtimeProgressSignal,
   resolveAutoListingControllerRuntimeStatus,
   resolveAutoListingControllerIdleStatus,
-  resolveAutoListingControllerDryRunStartDecision,
   resolveAutoListingControllerContinueDecision,
   resolveAutoListingControllerBatchOwnership,
   resolveAutoListingSupervisorBatchOwnership,
@@ -195,7 +194,6 @@ import {
   evaluateShopSwitchMenuState,
   evaluateShopTargetSelectionState,
   resolveProductListPreflightMode,
-  shouldRunPendingTargetProductListPreflight,
   shouldRetryPublishFailure,
   shouldStopPublishBatchAfterFailure,
   evaluatePublishResult
@@ -968,7 +966,7 @@ assert.match(
 );
 assert.match(
   hermesRunnerSource,
-  /intent === "continue_current_batch" \? \["--continue-current-batch"\] : \[\]/,
+  /intent === "continue_current_batch" \? \["--continue-current-batch"\] : \["--feishu-cache-ready"\][\s\S]*"resume", \.\.\.continuationArgs[\s\S]*"full",\s*\.\.\.continuationArgs/,
   "continue must preserve no-refresh intent when recovery falls back to a full-flow child"
 );
 assert.match(
@@ -2324,19 +2322,14 @@ assert.match(
   /原因：图片服务轮询超过 180 秒：失败组 2, 3，槽位 4；3；已按规则停止/,
   "Hermes failed status must compact videos-base64 180s poll timeouts into a clear operator-facing reason"
 );
-assert.equal(
-  resolveAutoListingControllerDryRunStartDecision(),
-  "rerun_current_batch",
-  "开始上架 must always advertise a fresh rerun even when the current batch is already complete"
-);
 assert.deepEqual(
   resolveAutoListingControllerLaunchPolicy("start_new_batch"),
   {
     refreshBeforeSelection: true,
-    allowHistoricalResume: false,
-    forceFullFlow: true
+    allowHistoricalResume: true,
+    forceFullFlow: false
   },
-  "开始上架 must refresh Feishu first and must not select a historical resume job"
+  "开始上架 must refresh Feishu first and may recover the exact current batch"
 );
 assert.deepEqual(
   resolveAutoListingControllerLaunchPolicy("continue_current_batch"),
@@ -2383,11 +2376,6 @@ assert.equal(
   }),
   true,
   "A locked batch may display historical runtime evidence only when the batch fingerprint matches exactly"
-);
-assert.equal(
-  resolveAutoListingControllerDryRunStartDecision(),
-  "rerun_current_batch",
-  "Read-only 开始上架 must select a clean full-flow rerun"
 );
 const terminalFailureRealtimeProgress = resolveAutoListingControllerRealtimeProgressSignal({
   jobStartedAt: "2026-06-12T13:00:00.000Z",

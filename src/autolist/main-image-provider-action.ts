@@ -1293,16 +1293,9 @@ export async function generateWithOpenAiCompatibleProvider(options: {
       throw normalizeImageGenerationError(`videos-base64 task ${taskId} failed: ${errorMessage}`);
     }
     if (observation.kind === "stale") {
-      if (videosBase64Ledger) {
-        recordPaidImageFailedAfterAcceptance({
-          productDir: videosBase64Ledger.productDir,
-          slot: ledgerSlot,
-          providerTaskId: taskId,
-          reason: `videos-base64 accepted task stayed queued/pending beyond ${maxPollMs}ms; retrying fixed slot ${ledgerSlot}.`,
-          providerResponse: statusPayload
-        });
-      }
-      throw normalizeImageGenerationError(`videos-base64 task ${taskId} timed out after ${maxPollMs}ms.`);
+      throw normalizeImageGenerationError(
+        `paid image provider circuit open for slot ${ledgerSlot}; original task ${taskId} is still queued/pending after ${maxPollMs}ms; retry after 180000ms by polling the same task ID.`
+      );
     }
 
     let resultUrlStatus: number | undefined;

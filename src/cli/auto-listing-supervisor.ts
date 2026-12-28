@@ -1,4 +1,5 @@
 import { removeCompletedResumeJob } from "../autolist/runtime-artifact-lifecycle.js";
+import { promoteFeishuListingCandidate } from "../autolist/locked-feishu-cache.js";
 import { doudianHoldIn, doudianHoldMessage } from "../browser/doudian-access-rules.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -655,7 +656,6 @@ function runFeishuAssetsRefresh(options: { currentBatchComplete?: boolean } = {}
     "./input/feishu-bitable.config.json",
     "--out",
     path.relative(rootDir, outFile),
-    "--cleanup-stale-assets"
   ], {
     cwd: rootDir,
     env: loadFeishuEnv(feishuConfigFile),
@@ -762,7 +762,9 @@ function prepareResumeJob(): boolean {
 function runFullFlow(reason: FullFlowContinuationReason): Promise<number | null> {
   const args = ["dist/src/cli/flow-mac-feishu.js", "--real"];
   const localAssetCacheUnsafe = currentFeishuAssetCacheUnsafe();
-  if (shouldSupervisorSkipFeishuAssetsRefresh(reason, localAssetCacheUnsafe)) {
+  if (process.argv.includes("--continue-current-batch") ||
+    (process.argv.includes("--feishu-cache-ready") && !localAssetCacheUnsafe) ||
+    shouldSupervisorSkipFeishuAssetsRefresh(reason, localAssetCacheUnsafe)) {
     args.push("--skip-feishu-assets-refresh");
   }
   if (reason === "same_batch_pending") {
@@ -776,9 +778,10 @@ function runFullFlow(reason: FullFlowContinuationReason): Promise<number | null>
 
 async function main(): Promise<void> {
   clearExternalServiceWait();
+  const continueCurrentBatch = process.argv.includes("--continue-current-batch");
   let nextMode: InitialMode | "" = parseInitialMode(process.argv.slice(2));
   let ownedBatchFingerprint = parseOwnedBatchFingerprint(process.argv.slice(2)) || readBatchProgress().fingerprint;
-  let fullFlowReason: FullFlowContinuationReason = process.argv.includes("--continue-current-batch")
+  let fullFlowReason: FullFlowContinuationReason = continueCurrentBatch
     ? "same_batch_pending"
     : "initial_full";
   let childRecoveryAttempts = 0;
@@ -923,6 +926,7 @@ async function main(): Promise<void> {
     if (exitCode === 0 && currentBatch.batchComplete) {
       cleanupCompletedBatchArtifacts(currentBatch.fingerprint);
       removeCompletedResumeJob(resumeJobFile, currentBatch);
+      if (continueCurrentBatch) return;
       const refresh = runFeishuAssetsRefresh({ currentBatchComplete: currentBatch.batchComplete });
       if (refresh.status !== 0) {
         console.log("Feishu refresh candidate is invalid after completed batch; preserving completed batch cache.");
@@ -940,8 +944,8 @@ async function main(): Promise<void> {
       atomicWriteJson(batchTransitionFile, transitionEvidence);
       let refreshedBatch: ReturnType<typeof readBatchProgress>;
       try {
-        if (path.resolve(refresh.outFile) !== feishuProductDataFile) {
-          fs.copyFileSync(refresh.outFile, feishuProductDataFile);
+        if (refreshedCandidateFingerprint !== currentBatch.fingerprint) {
+          promoteFeishuListingCandidate({ rootDir, canonicalFile: feishuProductDataFile, candidateFile: refresh.outFile });
         }
         refreshedBatch = readBatchProgress();
         synchronizeControllerJobOwnership(refreshedBatch.fingerprint, "full");

@@ -34,7 +34,7 @@ assert.match(
   /"auto-listing:hermes-continue":\s*"[^"]*auto-listing-controller\.js continue --text"/,
   "Hermes 继续上架 must use the cached-batch resume controller command with concise text output"
 );
-assert.doesNotMatch(packageSource,/auto-listing:hermes-rerun-current-batch/,"The obsolete separate rerun command must be removed because 开始上架 always reruns the refreshed batch");
+assert.doesNotMatch(packageSource,/auto-listing:hermes-rerun-current-batch/,"The obsolete separate rerun command must be removed because completed products retain their publish coverage");
 
 assert.equal(
   cliFiles.some((file) => /^hermes-auto-listing-(runner|supervisor)\.ts$/.test(file)),
@@ -72,7 +72,7 @@ assert.match(
 );
 assert.match(
   controllerSource,
-  /runFeishuAssetsRefreshForStart[\s\S]*refreshFailureSummary\([\s\S]*atomicWriteJson\(refreshFailureFile[\s\S]*throw new Error\(summary\)/,
+  /runFeishuAssetsRefreshForStart[\s\S]*refreshFailureSummary\([\s\S]*atomicWriteJson\(refreshFailureFile[\s\S]*throw error/,
   "refresh-first start failures must persist current validation details separately without raw command output"
 );
 

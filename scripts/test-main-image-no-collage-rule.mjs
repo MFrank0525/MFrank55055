@@ -198,7 +198,7 @@ assert.match(
 );
 assert.match(
   assetsSource,
-  /recoverExistingRoundOutputs[\s\S]*assertMainImageIsSinglePoster[\s\S]*ensureSquareMainImageFile/u,
+  /const result of generationResults[\s\S]*assertMainImageIsSinglePoster[\s\S]*ensureSquareMainImageFile/u,
   "Recovered raw images must pass the no-collage gate before reuse."
 );
 assert.match(

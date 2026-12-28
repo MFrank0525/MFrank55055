@@ -111,3 +111,14 @@ export function runDirHasReusableMainImageArtifacts(runDir: string): boolean {
   });
   return found;
 }
+
+export function runHasMainImageRecoveryEvidence(runDir: string): boolean {
+  const taskRoot = path.join(runDir, "tasks");
+  let found = false;
+  walkFiles(taskRoot, (file) => {
+    if (found) return;
+    const relative = path.relative(taskRoot, file).split(path.sep).join("/");
+    found = /\/raw\/(?:generated-\d+|response-\d+)|\/staged\/\d+\/[^/]+\.(?:png|jpe?g|webp)$|\/slots\/\d+\.json$/iu.test(relative);
+  });
+  return found;
+}

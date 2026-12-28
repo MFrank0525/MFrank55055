@@ -6,6 +6,7 @@ import { shouldRefreshFeishuAssetsBeforeFullFlow } from "../autolist/batch-conti
 import { buildFeishuBatchFingerprint, buildFeishuBatchIdentityFingerprint } from "../autolist/feishu-batch-rules.js";
 import { readProcessedImages } from "../autolist/file-batch.js";
 import { loadFeishuProductRecords } from "../autolist/feishu-products.js";
+import { promoteFeishuListingCandidate } from "../autolist/locked-feishu-cache.js";
 import { resolveImageGenerationProvider } from "../autolist/image-generation-provider.js";
 import type { ImageGenerationProvider } from "../autolist/image-generation-provider.js";
 
@@ -230,6 +231,8 @@ function main(): void {
     console.log("\n== Feishu assets ==");
     console.log("Skipped Feishu assets refresh; continuing with the locked current Feishu cache.");
   } else {
+    const canonicalFile = path.resolve(loadJobSummary(jobFile).input?.feishuProductDataFile || "./data/feishu/products.json");
+    const outFile = args.real ? "./data/auto-listing/control/feishu-products.refresh-candidate.json" : canonicalFile;
     runStep("Feishu assets", "npm", [
       "run",
       "feishu:assets",
@@ -237,10 +240,17 @@ function main(): void {
       "--config",
       args.configFile,
       "--out",
-      "./data/feishu/products.json",
-      ...(currentBatchComplete === false ? ["--preserve-main-image-copy"] : []),
-      "--cleanup-stale-assets"
+      outFile,
     ], feishuEnv);
+    if (args.real) {
+      promoteFeishuListingCandidate({
+        rootDir: process.cwd(),
+        canonicalFile,
+        candidateFile: outFile,
+        keepCurrentBatch: currentBatchComplete === false,
+        keepCompletedSource: currentBatchComplete === true
+      });
+    }
   }
   assertFeishuPosterPromptsReady(jobFile);
   runStep("Auto-listing", "npm", [

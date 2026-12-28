@@ -201,7 +201,7 @@ assert.match(
 );
 assert.match(
   autolistPublishSource,
-  /const metadata = metadataByTargetKey\.get\(targetKey\)[\s\S]*runPublishFromSpuJob\([\s\S]*metadata,/,
+  /const metadata = metadataByTargetKey\.get\(targetKey\)[\s\S]*const publishInput = \{[\s\S]*metadata,[\s\S]*runPublishFromSpuJob\(\s*publishInput/,
   "auto-listing publish must pass the fully built Feishu metadata into Doudian publish jobs"
 );
 const publishBasicCatchWindow = basicActionSource.slice(

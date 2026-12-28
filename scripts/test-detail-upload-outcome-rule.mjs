@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { classifyAssets } from "../dist/src/business/publish-from-spu/assets.js";
+import { sha256File } from "../dist/src/autolist/paid-image-submission-ledger.js";
 import { auditAutoListingContinuity } from "../dist/src/autolist/audit-rules.js";
 import {
   classifyPublishFailure,
@@ -123,6 +124,20 @@ write("测试详情页展开图-02-bbbbbbbbbb.png", "expansion-02");
 write("测试详情页展开图-01-cccccccccc.png", "expansion-01");
 
 const classified = classifyAssets(productFolder);
+const mainImageFile = classified.mainImages[0];
+const whiteBackgroundFile = path.join(tempRoot, "locked-white.png");
+fs.writeFileSync(whiteBackgroundFile, "locked-white-image");
+write("主图01.png", "different-local-main-image");
+const lockedAssets = {
+  mainImageFile,
+  mainImageDigest: sha256File(mainImageFile),
+  whiteBackgroundFiles: [whiteBackgroundFile]
+};
+const lockedClassification = classifyAssets(productFolder, { lockedAssets });
+assert.equal(lockedClassification.mainImages[0], mainImageFile);
+assert.deepEqual(lockedClassification.whiteBackgroundImages, [whiteBackgroundFile]);
+fs.appendFileSync(mainImageFile, "-modified");
+assert.throws(() => classifyAssets(productFolder, { lockedAssets }), /Verified paid main image changed before upload/);
 assert.deepEqual(
   classified.detailImages.map((file) => path.basename(file)),
   [

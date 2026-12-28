@@ -1,3 +1,4 @@
+import { acquireBrowserProfileLease, releaseBrowserProfileLease } from "../browser/profile-lease.js";
 import { MAIN_IMAGE_PROMPT_COUNT, MAIN_IMAGES_PER_PROMPT } from "../autolist/feishu-image-prompt-rules.js";
 import { findOriginalPaidImageRun } from "./auto-listing-paid-resume.js";
 import { spawn, spawnSync } from "node:child_process";
@@ -8,7 +9,7 @@ import {
   isAutoListingControllerChildProcessCommand,
   isAutoListingControllerSupervisorProcessCommand,
   isAutoListingDirectRunProcessCommand, isExternalMainImageRawReuseMessage,
-  resolveAutoListingControllerDryRunStartDecision, resolveAutoListingControllerEffectiveProgressTimestamp,
+  resolveAutoListingControllerEffectiveProgressTimestamp,
   resolveAutoListingControllerFeishuBatchDisplayCounts, resolveAutoListingControllerFeishuProgressDisplayMode,
   resolveAutoListingControllerHermesStatusPayload, resolveAutoListingControllerIdleStatus,
   resolveAutoListingControllerLaunchPolicy, resolveAutoListingControllerPaidImageRecordId,
@@ -33,9 +34,7 @@ import { formatAutoListingPublishProgressLabel, shouldRetainStoppedControllerPub
 import { summarizeFeishuBatchProgress } from "../autolist/audit-rules.js";
 import { buildFeishuBatchFingerprint, canResumeFeishuBatchArtifacts } from "../autolist/feishu-batch-rules.js";
 import { buildAutoListingBusinessRuleFingerprint } from "../autolist/business-rule-fingerprint.js";
-import { removeInvalidRuntimeArtifactDirs } from "../autolist/runtime-artifact-lifecycle.js";
-import { clearProcessedImagesForBatch, readProcessedImages } from "../autolist/file-batch.js";
-import { archiveFreshRerunEvidence } from "../autolist/fresh-rerun-archive.js";
+import { readProcessedImages } from "../autolist/file-batch.js";
 import { readExternalProductConflict } from "../autolist/external-product-resolution.js";
 import { evaluateImageGenerationEndpointProbe } from "../autolist/image-generation-rules.js";
 import { assertAutoListingControllerImageGenerationContract } from "../autolist/image-generation-config.js";
@@ -61,7 +60,6 @@ import { hasIncompleteFixedMainImageRoundFiles, summarizeReusableTaskArtifacts }
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import {
   paidImageProductLedgerDir,
-  removePaidImageBatchLedger,
   summarizePaidImageProductLedger,
   type PaidImageLedgerSummary
 } from "../autolist/paid-image-submission-ledger.js";
@@ -80,7 +78,7 @@ import {
 import type { RunnerJob, DirectAutoListingProcess, ExternalServiceWait, PauseSignalFile, AutoListingJobFile, AutoListingTaskFile, AutoListingResultFile, AutoListingStateFile, PublishManifestFile, PublishPlanFile, DeferredMainImageRoundFile, LocalFeishuConfig } from "./auto-listing-controller-contract.js";
 import { rootDir, controlDir, jobFile, childControlFile, externalServiceWaitFile, pauseFile, resumeJobFile, fullRealJobFile, deferredMainImageRoot, feishuConfigFile } from "./auto-listing-controller-contract.js";
 import { readJsonFile, readPauseSignalFile, writePauseSignalFile, formatPauseSignalSummary, maybeUpgradeLegacyPauseSignalForBatchMismatch, readProcessCommand, extractDirectAutoListingJobFile, findActiveDirectAutoListingProcess, isPidRunning, isRunnerJobRunning, isProcessGroupRunning, cleanupRecordedAutoListingControllerChild, timestampForFile, tailFile, compactStatusLine, latestAutoListingChildFailureFromLog, compactStatusValue, formatFeishuCacheValidationFailureForOperator, publishModuleLabel, summarizePublishLogProgress, compactErrorObject, compactProductFolders, compactTaskForStatus, findActiveRuntimeDirFromLog, fileMtimeMs, findLatestResultFile, listResultFilesNewestFirst, summarizeResult, summarizeState, summarizeImageGenerationProgress, summarizeLatestPublishArtifact, summarizePublishProgress, findLatestRuntimeDirWithPublishManifest, isActiveManualRecoveryPublishProgress, isActivePublishProgress, summarizeFeishuProgress } from "./auto-listing-controller-runtime.js";
-import { currentStartStatus, safeLoadFeishuProductRecords, attachmentLocalFile, summarizeFeishuCurrentProduct, loadFeishuEnv, runFeishuAssetsRefreshForStart, clearCurrentBatchProcessedImages, clearCurrentBatchPaidImageLedger, cleanupNonCurrentBatchResidue, summarizeCurrentPaidImageProgress, summarizeCurrentFeishuBatchForResume, shouldResumeSourceImageForCurrentFeishuBatch, summarizeActiveDirectAutoListingStatus, existingStatus } from "./auto-listing-controller-status.js";
+import { currentStartStatus, safeLoadFeishuProductRecords, attachmentLocalFile, summarizeFeishuCurrentProduct, loadFeishuEnv, runFeishuAssetsRefreshForStart, summarizeCurrentPaidImageProgress, summarizeCurrentFeishuBatchForResume, shouldResumeSourceImageForCurrentFeishuBatch, summarizeActiveDirectAutoListingStatus, existingStatus } from "./auto-listing-controller-status.js";
 
 function formatStatusText(status: Record<string, unknown>): string {
   const state = status.state as Record<string, unknown> | undefined;
@@ -865,11 +863,12 @@ function selectCommand(
   imageGenerationConfigFile?: string;
   job: AutoListingJobFile;
 } {
+  const continuationArgs = intent === "continue_current_batch" ? ["--continue-current-batch"] : ["--feishu-cache-ready"];
   const resumeJob = forceFullFlow ? undefined : ensureResumeJobFromLatestFailure(!dryRun);
   if (resumeJob) {
     return {
       command: "node",
-      args: ["dist/src/cli/auto-listing-supervisor.js", "--initial", "resume"],
+      args: ["dist/src/cli/auto-listing-supervisor.js", "--initial", "resume", ...continuationArgs],
       mode: "resume-real-job",
       expectedResultFile: resumeJob?.resultFile ? path.resolve(rootDir, resumeJob.resultFile) : undefined,
       imageGenerationConfigFile: resolveImageGenerationConfigFile(resumeJob),
@@ -883,7 +882,7 @@ function selectCommand(
       "dist/src/cli/auto-listing-supervisor.js",
       "--initial",
       "full",
-      ...(intent === "continue_current_batch" ? ["--continue-current-batch"] : [])
+      ...continuationArgs
     ],
     mode: "full-real-flow",
     imageGenerationConfigFile: resolveImageGenerationConfigFile(fullJob),
@@ -891,12 +890,23 @@ function selectCommand(
   };
 }
 
-async function start(
+async function start(intent: AutoListingControllerLaunchIntent, dryRun: boolean, text: boolean): Promise<void> {
+  if (dryRun) return startWithExclusiveOwnership(intent, dryRun, text);
+  const ownership = { leaseFile: path.join(controlDir, "listing-launch-owner.json") };
+  acquireBrowserProfileLease(ownership);
+  try {
+    await startWithExclusiveOwnership(intent, dryRun, text);
+  } finally {
+    releaseBrowserProfileLease(ownership);
+  }
+}
+
+async function startWithExclusiveOwnership(
   intent: AutoListingControllerLaunchIntent,
   dryRun: boolean,
   text: boolean
 ): Promise<void> {
-  fs.mkdirSync(controlDir, { recursive: true });
+  if (!dryRun) fs.mkdirSync(controlDir, { recursive: true });
   const current = readJsonFile<RunnerJob>(jobFile);
   let runnerJobRunning = Boolean(current && isRunnerJobRunning(current));
   const launchPolicy = resolveAutoListingControllerLaunchPolicy(intent);
@@ -905,7 +915,7 @@ async function start(
   let selectedBatchFingerprint =
     typeof currentProgress?.batchFingerprint === "string" ? String(currentProgress.batchFingerprint) : "";
   if (
-    shouldClearPauseSignalOnAutoListingControllerStart({
+    !dryRun && shouldClearPauseSignalOnAutoListingControllerStart({
       pauseSignalExists: fs.existsSync(pauseFile),
       runnerJobRunning
     })
@@ -975,6 +985,9 @@ async function start(
     await cleanupInertControllerSupervisor({ job: current });
     await cleanupRecordedAutoListingControllerChild();
   }
+  if (!dryRun && findActiveDirectAutoListingProcess()) {
+    throw new Error("已有直接运行的上架任务，保留其飞书锁定和恢复证据。");
+  }
   const externalProductConflict = readExternalProductConflict();
   if (externalProductConflict?.status === "unresolved") {
     const result = {
@@ -999,11 +1012,16 @@ async function start(
         : "Cannot start auto-listing without a validated Feishu batch fingerprint."
     );
   }
-  const continueDecision = intent === "continue_current_batch"
-    ? resolveAutoListingControllerContinueDecision({
-        batchComplete: typeof currentProgress?.batchComplete === "boolean" ? currentProgress.batchComplete : undefined
+  const continueDecision = launchPolicy.refreshBeforeSelection
+    ? resolveAutoListingControllerStartAfterFeishuRefresh({
+        currentBatchComplete: beforeRefreshProgress?.batchComplete === true,
+        refreshedBatchChanged: Boolean(beforeRefreshProgress?.batchFingerprint &&
+          beforeRefreshProgress.batchFingerprint !== selectedBatchFingerprint),
+        refreshedBatchComplete: currentProgress?.batchComplete === true
       })
-    : "select_recovery";
+    : resolveAutoListingControllerContinueDecision({
+        batchComplete: typeof currentProgress?.batchComplete === "boolean" ? currentProgress.batchComplete : undefined
+      });
   if (continueDecision === "report_complete") {
     const status = currentStartStatus({ status: "completed", startedAt: current?.startedAt });
     if (status.statusSource === "feishu-preflight") throw new Error(String(status.summary));
@@ -1011,47 +1029,12 @@ async function start(
       ok: true,
       status: "batch_complete",
       feishuProgress: currentProgress,
-      message: "The locked Feishu batch is already complete; continue did not refresh Feishu or launch a new task."
+      message: "The current Feishu products are already covered. Starting another paid or publish job was prevented."
     };
     console.log(text ? formatStartText(result) : JSON.stringify(result, null, 2));
     return;
   }
-  const nonCurrentBatchCleanup = !dryRun ? cleanupNonCurrentBatchResidue(selectedBatchFingerprint) : [];
-  const dryRunDecision = dryRun
-    ? resolveAutoListingControllerDryRunStartDecision(intent)
-    : undefined;
-  let forceFullFlow = !launchPolicy.allowHistoricalResume || launchPolicy.forceFullFlow || dryRunDecision === "rerun_current_batch";
-  if (!dryRun && launchPolicy.refreshBeforeSelection) {
-    const previousBatchFingerprint = typeof beforeRefreshProgress?.batchFingerprint === "string"
-      ? String(beforeRefreshProgress.batchFingerprint)
-      : "";
-    const decision = resolveAutoListingControllerStartAfterFeishuRefresh({
-      currentBatchComplete: beforeRefreshProgress?.batchComplete === true,
-      refreshedBatchChanged: Boolean(
-        previousBatchFingerprint && selectedBatchFingerprint && previousBatchFingerprint !== selectedBatchFingerprint
-      ),
-      refreshedBatchComplete: currentProgress?.batchComplete === true
-    });
-    if (decision === "rerun_current_batch") {
-      const rerunJob = readJsonFile<AutoListingJobFile>(fullRealJobFile);
-      archiveFreshRerunEvidence({
-        batchFingerprint: selectedBatchFingerprint,
-        paidImageLedgerRoot: path.resolve(
-          rootDir,
-          rerunJob?.input?.paidImageSubmissionLedgerDir || "data/auto-listing/paid-image-submissions"
-        ),
-        runtimeRoot: path.resolve(rootDir, "data/auto-listing/runs"),
-        processedImageManifest: path.resolve(
-          rootDir,
-          rerunJob?.input?.processedImageManifest || "data/auto-listing/processed-images.json"
-        ),
-        archiveRoot: path.resolve(rootDir, "data/auto-listing/recovery-archives")
-      });
-      clearCurrentBatchProcessedImages();
-      forceFullFlow = true;
-    }
-  }
-  const selected = selectCommand(forceFullFlow, intent, dryRun);
+  const selected = selectCommand(launchPolicy.forceFullFlow || !launchPolicy.allowHistoricalResume, intent, dryRun);
   const logFile = path.join(controlDir, `auto-listing-controller-${timestampForFile()}.log`);
   if (dryRun) {
     const result = {
@@ -1113,7 +1096,6 @@ async function start(
     logFile: job.logFile,
     jobFile,
     message: "后台任务已启动；后续发送状态查询时读取项目发布清单进度，不需要外部触发器持续等待进程结束。",
-    nonCurrentBatchCleanup
   };
   console.log(text ? formatStartText(result) : JSON.stringify(result, null, 2));
 }

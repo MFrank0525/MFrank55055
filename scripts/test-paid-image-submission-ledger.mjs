@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import {
   approvePaidImageRechargeRetry,
   currentPaidImageLedgerProcessIdentity,
-  expireSubmittedPaidImageQueue,
+  reconcileLegacyUnsettledPaidSubmissions,
   initializePaidImageProductLedger,
   inspectPaidImageProductLedgerForAudit,
   removePaidImageBatchLedger,
@@ -691,8 +691,8 @@ reservePaidImageSlot({
 recordPaidImageAmbiguous({ productDir: autoRetryProduct.productDir, slot: 1, reason: "fetch failed" });
 assert.equal(
   resolvePaidImageSlotAction({ productDir: autoRetryProduct.productDir, slot: 1 }).action,
-  "retry_failed_before_acceptance",
-  "slot action resolution must not block no-task submit transport failures before reserve is called"
+  "blocked_ambiguous",
+  "transport silence must block replay before reserve"
 );
 const autoNoAcceptanceRetry = reservePaidImageSlot({
   productDir: autoRetryProduct.productDir,
@@ -703,12 +703,12 @@ const autoNoAcceptanceRetry = reservePaidImageSlot({
 });
 assert.equal(
   autoNoAcceptanceRetry.action,
-  "submit",
-  "ambiguous submit failures without provider task evidence must auto-reconcile to retryable no-acceptance"
+  "blocked_ambiguous",
+  "transport failure without provider evidence must remain ambiguous"
 );
 assert.deepEqual(
   autoNoAcceptanceRetry.record.audit.map((entry) => entry.state),
-  ["reserved", "ambiguous", "failed_before_acceptance", "reserved"]
+  ["reserved", "ambiguous"]
 );
 reservePaidImageSlot({
   productDir: autoRetryProduct.productDir,
@@ -725,8 +725,8 @@ recordPaidImageAmbiguous({
 });
 assert.equal(
   resolvePaidImageSlotAction({ productDir: autoRetryProduct.productDir, slot: 2 }).action,
-  "retry_failed_before_acceptance",
-  "model channel fail_to_fetch_task responses without task ids must auto-reconcile to no-acceptance"
+  "blocked_ambiguous",
+  "model channel fail_to_fetch_task responses require independent no-acceptance evidence"
 );
 reservePaidImageSlot({
   productDir: autoRetryProduct.productDir,
@@ -743,8 +743,8 @@ recordPaidImageAmbiguous({
 });
 assert.equal(
   resolvePaidImageSlotAction({ productDir: autoRetryProduct.productDir, slot: 3 }).action,
-  "retry_failed_before_acceptance",
-  "direct structured model_not_found responses without task ids must auto-reconcile to no-acceptance"
+  "blocked_ambiguous",
+  "direct structured model_not_found responses require independent no-acceptance evidence"
 );
 
 const ambiguousSubmittedReservation = reservePaidImageSlot({
@@ -840,24 +840,15 @@ reservePaidImageSlot({
   owner: ownerA
 });
 recordPaidImageSubmitted({ productDir, slot: 11, providerTaskId: "provider-task-11" });
-assert.equal(
-  expireSubmittedPaidImageQueue({
-    productDir,
-    slot: 11,
-    minSubmittedAgeMs: 24 * 60 * 60 * 1000,
-    reason: "not stale yet"
-  }),
-  undefined,
-  "fresh submitted slots must not be expired as dead queue"
-);
-const staleQueue = expireSubmittedPaidImageQueue({
-  productDir,
-  slot: 11,
-  minSubmittedAgeMs: 0,
-  reason: "accepted task stayed queued beyond threshold"
+assert.equal(resolvePaidImageSlotAction({ productDir, slot: 11 }).providerTaskId, "provider-task-11");
+recordPaidImageFailedAfterAcceptance({
+  productDir, slot: 11, providerTaskId: "provider-task-11",
+  reason: "videos-base64 accepted task stayed queued/pending beyond 1800000ms; retrying fixed slot 11."
 });
-assert.equal(staleQueue?.state, "failed_after_acceptance");
-assert.equal(resolvePaidImageSlotAction({ productDir, slot: 11 }).action, "retry_failed_after_acceptance");
+assert.equal(resolvePaidImageSlotAction({ productDir, slot: 11 }).action, "poll");
+reconcileLegacyUnsettledPaidSubmissions(productDir);
+assert.equal(readPaidImageSlotRecord({ productDir, slot: 11 }).state, "submitted");
+assert.equal(resolvePaidImageSlotAction({ productDir, slot: 11 }).providerTaskId, "provider-task-11");
 
 const normalizedReferenceLedger = initializePaidImageProductLedger({
   ...identity,
@@ -1033,7 +1024,7 @@ assert.equal(
   reconcileAmbiguousPaidImageNoAcceptance({
     productDir,
     slot: 9,
-    reason: "second operator audit confirms no provider acceptance"
+    reason: "second operator audit confirms no provider acceptance after fetch failed"
   }).replayDisposition,
   "replayable",
   "no-acceptance reconciliation must be idempotently upgradable after a legacy text-only reconciliation"
@@ -1083,10 +1074,10 @@ assert.deepEqual(summary, {
   expectedSlotCount: 20,
   missing: 10,
   reserved: 4,
-  submitted: 2,
+  submitted: 3,
   completed: 1,
   failedBeforeAcceptance: 0,
-  failedAfterAcceptance: 2,
+  failedAfterAcceptance: 1,
   ambiguous: 1
 });
 const completedResultFile = completed.resultFile;

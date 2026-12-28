@@ -55,6 +55,7 @@ export interface PublishFromSpuJobInput {
     | "run_pre_publish_flow"
     | "run_service_flow";
   metadata?: PublishFromSpuMetadata;
+  lockedAssets?: { mainImageFile: string; mainImageDigest: string; whiteBackgroundFiles: string[] };
   publishPageUrl?: string;
   headless?: boolean;
   retryOnSystemError?: boolean;

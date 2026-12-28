@@ -255,7 +255,7 @@ function pageMatchesWorkspace(page: Page, key: WorkspacePageKey): boolean {
   catch { return false; }
 }
 
-async function ensureWorkspacePages(context: BrowserContext): Promise<void> {
+async function ensureWorkspacePages(context: BrowserContext, beforeNavigation?: (page: Page) => Promise<void>): Promise<void> {
   for (const spec of WORKSPACE_PAGE_SPECS) {
     assertNoGptPlusWebUrl(spec.url, `workspace page ${spec.key}`);
     const existing = context.pages().find((item) => !item.isClosed() && pageMatchesWorkspace(item, spec.key));
@@ -263,12 +263,15 @@ async function ensureWorkspacePages(context: BrowserContext): Promise<void> {
       continue;
     }
     const page = await context.newPage();
+    await beforeNavigation?.(page);
     await page.goto(spec.url, { waitUntil: "domcontentloaded" }).catch(() => {});
     await page.waitForTimeout(800).catch(() => {});
   }
 }
 
-export async function getWorkspacePage(context: BrowserContext, key: WorkspacePageKey): Promise<Page> {
+export async function getWorkspacePage(
+  context: BrowserContext, key: WorkspacePageKey, beforeNavigation?: (page: Page) => Promise<void>
+): Promise<Page> {
   const existing = context.pages().find((item) => !item.isClosed() && pageMatchesWorkspace(item, key));
   if (existing) {
     return existing;
@@ -281,6 +284,7 @@ export async function getWorkspacePage(context: BrowserContext, key: WorkspacePa
 
   assertNoGptPlusWebUrl(spec.url, `workspace page ${key}`);
   const page = await context.newPage();
+  await beforeNavigation?.(page);
   await page.goto(spec.url, { waitUntil: "domcontentloaded" }).catch(() => {});
   await page.waitForTimeout(800).catch(() => {});
   return page;
@@ -291,7 +295,7 @@ async function presentAccessPrompt(page: Page): Promise<void> {
   if (!result.shown) logWarn("Doudian prompt could not be confirmed in the foreground. Check the original browser window.");
 }
 
-export async function launchPersistentBrowser(): Promise<BrowserContext> {
+export async function launchPersistentBrowser(beforeNavigation?: (page: Page) => Promise<void>): Promise<BrowserContext> {
   installPlaywrightDialogRaceGuard();
   if (!browserProfileLeaseHeld) {
     acquireBrowserProfileLease({ leaseFile: browserProfileLeaseFile });
@@ -304,14 +308,14 @@ export async function launchPersistentBrowser(): Promise<BrowserContext> {
       watchDoudianAccess(existingContext, presentAccessPrompt);
       await assertDoudianWorkspace(existingContext);
       await installGptPlusQuotaGuard(existingContext);
-      await ensureWorkspacePages(existingContext);
+      await ensureWorkspacePages(existingContext, beforeNavigation);
       await assertDoudianWorkspace(existingContext);
       return existingContext;
     }
     const context = await browser.newContext();
     watchDoudianAccess(context, presentAccessPrompt);
     await installGptPlusQuotaGuard(context);
-    await ensureWorkspacePages(context);
+    await ensureWorkspacePages(context, beforeNavigation);
     await assertDoudianWorkspace(context);
     return context;
   } catch (error) {

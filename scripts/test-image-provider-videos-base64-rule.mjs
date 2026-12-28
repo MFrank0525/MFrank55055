@@ -535,7 +535,7 @@ assert.deepEqual(
     policyCompatiblePromptDigest: "policy-digest",
     nowMs: Date.parse("2026-07-14T06:44:00.000Z")
   }),
-  { action: "retry_fixed_slot_now", usePolicyCompatiblePrompt: true, deferMs: 0 }
+  { action: "bubble", usePolicyCompatiblePrompt: false, deferMs: 0 }
 );
 assert.deepEqual(
   resolvePaidImageFixedSlotRecovery({
@@ -784,7 +784,7 @@ assert.ok(
 );
 assert.match(
   source.slice(firstStatusQuery, source.indexOf("const resultUrl =", firstStatusQuery)),
-  /videos-base64 accepted task stayed queued\/pending beyond \$\{maxPollMs\}ms; retrying fixed slot \$\{ledgerSlot\}\.[\s\S]*providerResponse: statusPayload/,
+  /original task \$\{taskId\} is still queued\/pending[\s\S]*polling the same task ID/,
   "ceiling failure must preserve final queued/pending provider evidence"
 );
 assert.match(source, /feishu_source_reselection_required/,
@@ -866,7 +866,7 @@ assert.match(
   "videos-base64 paid submit requests may retry only through the explicit no-acceptance policy"
 );
 assert.match(source, /requestedImageIndexes/);
-assert.match(source, /resolveMissingFixedImageIndexes/);
+assert.match(source, /const missingLocalIndexes = \[MAIN_IMAGES_PER_PROMPT\]/);
 assert.match(source, /requestedImageIndexes: missingLocalIndexes/);
 assert.ok(
   source.indexOf("let paidReplayPreflightSummary") >= 0 &&
@@ -961,7 +961,7 @@ assert.match(ruleDoc, /queued 0.*pending 0.*供应商队列心跳.*不代表项�
 assert.match(ruleDoc, /watchdog.*不得.*队列心跳.*最后真实进展/s);
 assert.match(ruleDoc, /ambiguous.*reserved.*优先.*付费安全阻塞/s);
 assert.match(ruleDoc, /failed_after_acceptance.*固定 slot.*允许.*重试/s);
-assert.match(ruleDoc, /没有取得 task ID.*没有供应商响应摘要.*fetch failed.*no-acceptance/s);
+assert.match(ruleDoc, /付费 POST 后.*fetch failed.*标记为 `ambiguous`/s);
 assert.match(ruleDoc, /no-acceptance.*failed_before_acceptance.*重试同一固定 slot/s);
 assert.match(ruleDoc, /failed_after_acceptance.*只补同一固定 slot/s);
 const ruleDocStatements = ruleDoc.split(/\r?\n/).map((line) => line.replace(/\s+/g, ""));
@@ -1104,9 +1104,9 @@ assert.equal(
   false,
   "channel text without the exact structured model_not_found code must remain fail-closed"
 );
-assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("fetch failed"), true);
-assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("image generation request exceeded hard deadline 1830000ms"), true);
-assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("ECONNRESET before response"), true);
+assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("fetch failed"), false);
+assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("image generation request exceeded hard deadline 1830000ms"), false);
+assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("ECONNRESET before response"), false);
 assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("videos-base64 task abc failed"), false);
 assert.equal(submitTransportFailureProvesNoPaidTaskAccepted("paid_submit_circuit_open_before_post"), true);
 {

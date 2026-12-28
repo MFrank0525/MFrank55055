@@ -6,7 +6,7 @@ import {
   isAutoListingControllerChildProcessCommand,
   isAutoListingControllerSupervisorProcessCommand,
   isAutoListingDirectRunProcessCommand, isExternalMainImageRawReuseMessage,
-  resolveAutoListingControllerDryRunStartDecision, resolveAutoListingControllerEffectiveProgressTimestamp,
+  resolveAutoListingControllerEffectiveProgressTimestamp,
   resolveAutoListingControllerFeishuBatchDisplayCounts, resolveAutoListingControllerFeishuProgressDisplayMode,
   resolveAutoListingControllerHermesStatusPayload, resolveAutoListingControllerIdleStatus,
   resolveAutoListingControllerLaunchPolicy, resolveAutoListingControllerPaidImageRecordId,
@@ -30,9 +30,7 @@ import { formatAutoListingPublishProgressLabel, shouldRetainStoppedControllerPub
 import { resolveMissingSpecTemplateHermesMessage } from "../autolist/spec-template-status-rules.js";
 import { summarizeFeishuBatchProgress } from "../autolist/audit-rules.js";
 import { buildFeishuBatchFingerprint, canResumeFeishuBatchArtifacts } from "../autolist/feishu-batch-rules.js";
-import { buildAutoListingBusinessRuleFingerprint } from "../autolist/business-rule-fingerprint.js";
-import { removeInvalidRuntimeArtifactDirs } from "../autolist/runtime-artifact-lifecycle.js";
-import { clearProcessedImagesForBatch, readProcessedImages } from "../autolist/file-batch.js";
+import { readProcessedImages } from "../autolist/file-batch.js";
 import { evaluateImageGenerationEndpointProbe } from "../autolist/image-generation-rules.js";
 import { assertAutoListingControllerImageGenerationContract } from "../autolist/image-generation-config.js";
 import type { ImageGenerationProvider } from "../autolist/image-generation-provider.js";
@@ -49,7 +47,6 @@ import { hasIncompleteFixedMainImageRoundFiles, summarizeReusableTaskArtifacts }
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import {
   paidImageProductLedgerDir,
-  removePaidImageBatchLedger,
   summarizePaidImageProductLedger,
   type PaidImageLedgerSummary
 } from "../autolist/paid-image-submission-ledger.js";

@@ -88,6 +88,3 @@ const mixed = slots.map(s => s.slot === 16 ? {...s, reason:reason.replaceAll("Ta
 assert.deepEqual(planFailedImageProbe(mixed,now+900000),{slot:1,deferMs:0});
 const polling = [{...slots[0],state:"submitted",audit:[...slots[0].audit,{state:"reserved"},{state:"submitted"}]},...mixed.slice(1)];
 assert.deepEqual(planFailedImageProbe(polling,now),{slot:1,deferMs:0});
-import { resolveAutoListingControllerDryRunStartDecision } from "../dist/src/autolist/batch-continuation-rules.js";
-assert.equal(resolveAutoListingControllerDryRunStartDecision("continue_current_batch"),"select_recovery");
-assert.equal(resolveAutoListingControllerDryRunStartDecision("start_new_batch"),"rerun_current_batch");

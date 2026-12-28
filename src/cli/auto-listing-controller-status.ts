@@ -1,3 +1,4 @@
+import { promoteFeishuListingCandidate } from "../autolist/locked-feishu-cache.js";
 import { refreshFailureSummary, resolveArchivedControllerStatus, selectRefreshFailureStatus, type RefreshFailure } from "../autolist/listing-start-recovery.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -7,7 +8,7 @@ import {
   isAutoListingControllerChildProcessCommand,
   isAutoListingControllerSupervisorProcessCommand,
   isAutoListingDirectRunProcessCommand, isExternalMainImageRawReuseMessage,
-  resolveAutoListingControllerDryRunStartDecision, resolveAutoListingControllerEffectiveProgressTimestamp,
+  resolveAutoListingControllerEffectiveProgressTimestamp,
   resolveAutoListingControllerFeishuBatchDisplayCounts, resolveAutoListingControllerFeishuProgressDisplayMode,
   resolveAutoListingControllerHermesStatusPayload, resolveAutoListingControllerIdleStatus,
   resolveAutoListingControllerLaunchPolicy, resolveAutoListingControllerPaidImageRecordId,
@@ -30,13 +31,11 @@ import { shouldFailAutoListingControllerStatusForFeishuCacheInvalid, shouldPrese
 import { formatAutoListingPublishProgressLabel, shouldRetainStoppedControllerPublishCheckpoint } from "../autolist/status-progress-rules.js";
 import { summarizeFeishuBatchProgress } from "../autolist/audit-rules.js";
 import { buildFeishuBatchFingerprint, canResumeFeishuBatchArtifacts } from "../autolist/feishu-batch-rules.js";
-import { buildAutoListingBusinessRuleFingerprint } from "../autolist/business-rule-fingerprint.js";
 import {
   shouldSuppressBatchMismatchPauseDuringControllerTransition,
   type ControllerBatchTransitionEvidence
 } from "../autolist/controller-job-ownership-rules.js";
-import { removeInvalidRuntimeArtifactDirs } from "../autolist/runtime-artifact-lifecycle.js";
-import { clearProcessedImagesForBatch, readProcessedImages } from "../autolist/file-batch.js";
+import { readProcessedImages } from "../autolist/file-batch.js";
 import { evaluateImageGenerationEndpointProbe } from "../autolist/image-generation-rules.js";
 import { assertAutoListingControllerImageGenerationContract } from "../autolist/image-generation-config.js";
 import type { ImageGenerationProvider } from "../autolist/image-generation-provider.js";
@@ -53,7 +52,6 @@ import { hasIncompleteFixedMainImageRoundFiles, summarizeReusableTaskArtifacts }
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import {
   paidImageProductLedgerDir,
-  removePaidImageBatchLedger,
   summarizePaidImageProductLedger,
   type PaidImageLedgerSummary
 } from "../autolist/paid-image-submission-ledger.js";
@@ -148,116 +146,23 @@ export function currentStartStatus(status: Record<string, unknown>): Record<stri
   return selectRefreshFailureStatus(status, readJsonFile<RefreshFailure>(refreshFailureFile));
 }
 
-export function runFeishuAssetsRefreshForStart(): number | null {
+export function runFeishuAssetsRefreshForStart(): void {
+  const candidateFile = path.join(controlDir, "feishu-products.refresh-candidate.json");
+  const canonicalFile = path.resolve(rootDir, "data/feishu/products.json");
   const result = spawnSync("npm", [
-    "run",
-    "feishu:assets",
-    "--",
-    "--config",
-    "./input/feishu-bitable.config.json",
-    "--out",
-    "./data/feishu/products.json",
-    "--cleanup-stale-assets"
-  ], {
-    cwd: rootDir,
-    env: loadFeishuEnv(feishuConfigFile),
-    encoding: "utf8"
-  });
-  if (result.error || result.status !== 0) {
-    const summary = refreshFailureSummary([result.stderr, result.stdout].filter(Boolean).join("\n"));
+    "run", "feishu:assets", "--", "--config", "./input/feishu-bitable.config.json", "--out", candidateFile
+  ], { cwd: rootDir, env: loadFeishuEnv(feishuConfigFile), encoding: "utf8" });
+  try {
+    if (result.error || result.status !== 0) {
+      throw new Error(refreshFailureSummary([result.stderr, result.stdout].filter(Boolean).join("\n")));
+    }
+    promoteFeishuListingCandidate({ rootDir, canonicalFile, candidateFile });
+    fs.rmSync(refreshFailureFile, { force: true });
+  } catch (error) {
+    const summary = error instanceof Error ? error.message : String(error);
     atomicWriteJson(refreshFailureFile, { at: new Date().toISOString(), summary });
-    throw new Error(summary);
+    throw error;
   }
-  fs.rmSync(refreshFailureFile, { force: true });
-  return result.status;
-}
-
-export function clearCurrentBatchProcessedImages(): boolean {
-  const job = readJsonFile<AutoListingJobFile>(fullRealJobFile);
-  const progress = summarizeFeishuProgress();
-  const fingerprint = typeof progress?.batchFingerprint === "string" ? progress.batchFingerprint : "";
-  const processedManifestFile = path.resolve(rootDir, job?.input?.processedImageManifest || "data/auto-listing/processed-images.json");
-  return clearProcessedImagesForBatch(processedManifestFile, fingerprint);
-}
-
-export function clearCurrentBatchPaidImageLedger(): boolean {
-  const job = readJsonFile<AutoListingJobFile>(fullRealJobFile);
-  const progress = summarizeFeishuProgress();
-  const fingerprint = typeof progress?.batchFingerprint === "string" ? progress.batchFingerprint : "";
-  if (!fingerprint) {
-    return false;
-  }
-  const ledgerRoot = path.resolve(
-    rootDir,
-    job?.input?.paidImageSubmissionLedgerDir || "data/auto-listing/paid-image-submissions"
-  );
-  return removePaidImageBatchLedger(ledgerRoot, fingerprint);
-}
-
-export function cleanupNonCurrentBatchResidue(currentBatchFingerprint: string): string[] {
-  const removed: string[] = [];
-  if (!currentBatchFingerprint) {
-    return removed;
-  }
-  const pauseSignal = readPauseSignalFile();
-  if (
-    pauseSignal &&
-    pauseSignal.reason === "batch_mismatch" &&
-    pauseSignal.currentBatchFingerprint === currentBatchFingerprint &&
-    pauseSignal.runtimeBatchFingerprint !== currentBatchFingerprint
-  ) {
-    fs.rmSync(pauseFile, { force: true });
-    removed.push(pauseFile);
-  }
-
-  const resumeJob = readJsonFile<AutoListingJobFile>(resumeJobFile);
-  const currentBusinessRuleFingerprint = buildAutoListingBusinessRuleFingerprint();
-  if (
-    resumeJob?.input &&
-    (resumeJob.input.feishuBatchFingerprint !== currentBatchFingerprint ||
-      resumeJob.input.businessRuleFingerprint !== currentBusinessRuleFingerprint)
-  ) {
-    fs.rmSync(resumeJobFile, { force: true });
-    removed.push(resumeJobFile);
-  }
-
-  const runsDir = path.resolve(rootDir, "data/auto-listing/runs");
-  removed.push(...removeInvalidRuntimeArtifactDirs({ runsDir, currentBatchFingerprint, currentBusinessRuleFingerprint }));
-
-  const job = readJsonFile<AutoListingJobFile>(fullRealJobFile);
-  const ledgerRoot = path.resolve(
-    rootDir,
-    job?.input?.paidImageSubmissionLedgerDir || "data/auto-listing/paid-image-submissions"
-  );
-  if (fs.existsSync(ledgerRoot)) {
-    for (const entry of fs.readdirSync(ledgerRoot, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.name.startsWith(`${currentBatchFingerprint}-`)) {
-        const ledgerDir = path.join(ledgerRoot, entry.name);
-        fs.rmSync(ledgerDir, { recursive: true, force: true });
-        removed.push(ledgerDir);
-      }
-    }
-  }
-
-  const processedManifestFile = path.resolve(rootDir, job?.input?.processedImageManifest || "data/auto-listing/processed-images.json");
-  const manifest = readJsonFile<{ version?: number; currentBatchFingerprint?: string; batches?: Record<string, unknown> }>(processedManifestFile);
-  if (manifest?.batches) {
-    const nextBatches = Object.fromEntries(
-      Object.entries(manifest.batches).filter(([fingerprint]) => fingerprint === currentBatchFingerprint)
-    );
-    if (
-      manifest.currentBatchFingerprint !== currentBatchFingerprint ||
-      Object.keys(nextBatches).length !== Object.keys(manifest.batches).length
-    ) {
-      atomicWriteJson(processedManifestFile, {
-        ...manifest,
-        currentBatchFingerprint,
-        batches: nextBatches
-      });
-      removed.push(processedManifestFile);
-    }
-  }
-  return removed;
 }
 
 export function summarizeCurrentPaidImageProgress(input: {

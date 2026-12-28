@@ -7,7 +7,10 @@ const analysis=new WeakMap<BrowserContext,Before|true>();
 const waiting=new WeakSet<BrowserContext>();
 
 export const analysisDelay=()=>randomInt(3000,5001);
-export function markAnalysis(page:Page,before?:Before){analysis.set(page.context(),before??true)}
+export function markAnalysis(page:Page,before?:Before){
+  analysis.set(page.context(),before??true);
+  return () => analysis.delete(page.context());
+}
 
 // Tabs and popups from the same analytics session must share a single guard.
 export async function waitForAnalysis(page:Page,step="readiness"){

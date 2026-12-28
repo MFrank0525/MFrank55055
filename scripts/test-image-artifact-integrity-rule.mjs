@@ -25,7 +25,7 @@ import { isRetryableExternalServiceAvailabilityFailure } from "../dist/src/autol
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "image-integrity-rule-"));
 const mainImageAssetsSource = fs.readFileSync("src/autolist/main-image-assets.ts", "utf8");
 const providerActionSource = fs.readFileSync("src/autolist/main-image-provider-action.ts", "utf8");
-assert.match(mainImageAssetsSource, /stagedShapeValid[\s\S]*isFullyDecodableImageFile\(stagedFile\)/);
+assert.match(mainImageAssetsSource, /stageWatermarkedFile\(\{[\s\S]*isFullyDecodableImageFile\(stagedFile\)[\s\S]*roundStagedFiles\.push/);
 assert.match(providerActionSource, /credentialFingerprint:\s*sha256Text\(config\.apiKey/);
 assert.match(providerActionSource, /proofTaskId[\s\S]*proofStatus[\s\S]*proofModel[\s\S]*proofSize/);
 const valid = fs.readFileSync("input/fixed-main-images/辅助图02.png");

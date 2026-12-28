@@ -2,7 +2,7 @@ import crypto from "node:crypto"; import { execFileSync } from "node:child_proce
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isUnsafePaidImageReplayReason, submitTransportFailureProvesNoPaidTaskAccepted } from "./image-generation-rules.js";
+import { awaitingOriginalProviderTask, isUnsafePaidImageReplayReason, requiresSubmissionReconciliation, submitTransportFailureProvesNoPaidTaskAccepted } from "./image-generation-rules.js";
 import { inspectDecodedImageFile, isFullyDecodableImageFile } from "../utils/image-integrity.js";
 import { isPaidImageGatewayEvidence, persistPaidImageGatewayEvidence, type PaidImageGatewayEvidence } from "./paid-image-gateway-evidence.js";
 import { isPaidImageProviderIdentityMigrationHistoryValid, isPaidImageCompletedResultValid,
@@ -187,12 +187,6 @@ export interface RecordPaidImageFailedAfterAcceptanceInput {
   reason: string;
   providerResponse?: unknown;
   replayDisposition?: PaidImageReplayDisposition;
-}
-export interface ExpireSubmittedPaidImageQueueInput {
-  productDir: string;
-  slot: number;
-  minSubmittedAgeMs: number;
-  reason: string;
 }
 const states = new Set<PaidImageSlotState>([
   "reserved",
@@ -857,6 +851,31 @@ export function initializePaidImageProductLedger(input: InitializePaidImageProdu
   }
 }
 
+function preserveUnsettledPaidSubmission(productDir: string, record: PaidImageSlotRecord): PaidImageSlotRecord {
+  if (requiresSubmissionReconciliation(record)) {
+    return transitionSlotUnlocked(productDir, record.slot, [record.state], "ambiguous", {
+      reason: "submit_outcome_unknown: previous transport error requires provider reconciliation",
+      replayDisposition: undefined
+    });
+  }
+  if (awaitingOriginalProviderTask(record)) {
+    return transitionSlotUnlocked(productDir, record.slot, [record.state], "submitted", {
+      reason: "Provider did not confirm failure after queue observation. Poll the original task."
+    });
+  }
+  return record;
+}
+
+export function reconcileLegacyUnsettledPaidSubmissions(productDir: string): void {
+  const product = readProductLedger(productDir);
+  for (let slot = 1; slot <= product.expectedSlotCount; slot += 1) {
+    withSlotLock(productDir, slot, () => {
+      const record = readSlotRecordUnlocked(productDir, slot);
+      if (record) preserveUnsettledPaidSubmission(productDir, record);
+    });
+  }
+}
+
 function actionForRecord(record: PaidImageSlotRecord): PaidImageSlotAction {
   switch (record.state) {
     case "reserved":
@@ -881,9 +900,13 @@ function actionForRecord(record: PaidImageSlotRecord): PaidImageSlotAction {
       }
       return { action: "blocked_ambiguous", record };
     case "failed_before_acceptance":
-      return { action: "retry_failed_before_acceptance", record };
+      return requiresSubmissionReconciliation(record)
+        ? { action: "blocked_ambiguous", record }
+        : { action: "retry_failed_before_acceptance", record };
     case "failed_after_acceptance":
-      return { action: "retry_failed_after_acceptance", record };
+      return awaitingOriginalProviderTask(record)
+        ? { action: "poll", record, providerTaskId: record.providerTaskId! }
+        : { action: "retry_failed_after_acceptance", record };
   }
 }
 
@@ -940,10 +963,11 @@ export function reservePaidImageSlot(input: ReservePaidImageSlotInput): PaidImag
   }
 
   return withSlotLock(input.productDir, input.slot, () => {
-    const existing = readSlotRecordUnlocked(input.productDir, input.slot);
-    if (!existing) {
+    const original = readSlotRecordUnlocked(input.productDir, input.slot);
+    if (!original) {
       throw new Error(`paid image slot ${input.slot} disappeared after reservation conflict`);
     }
+    const existing = preserveUnsettledPaidSubmission(input.productDir, original);
     const allowFailedAfterAcceptanceDigestChange =
       input.allowFailedAfterAcceptanceDigestChange === true && existing.state === "failed_after_acceptance";
     const allowFailedBeforeAcceptanceRequestDigestChange = input.allowFailedBeforeAcceptanceRequestDigestChange === true && existing.state === "failed_before_acceptance" && existing.promptDigest === input.promptDigest;
@@ -1362,34 +1386,6 @@ export function invalidateCompletedPaidImageSlot(input: { productDir: string; sl
     return transitionSlotUnlocked(input.productDir, input.slot, ["completed"], "failed_after_acceptance", { reason: cleanText(requireNonEmpty(input.reason, "reason")), resultFile: undefined, resultDigest: undefined, resultProvenance: undefined });
   });
 }
-export function expireSubmittedPaidImageQueue(input: ExpireSubmittedPaidImageQueueInput): PaidImageSlotRecord | undefined {
-  if (!Number.isFinite(input.minSubmittedAgeMs) || input.minSubmittedAgeMs < 0) {
-    throw new Error("minSubmittedAgeMs must be a non-negative finite number");
-  }
-  validateSlotRange(input.productDir, input.slot);
-  return withSlotLock(input.productDir, input.slot, () => {
-    const record = readSlotRecordUnlocked(input.productDir, input.slot);
-    if (!record || record.state !== "submitted") {
-      return undefined;
-    }
-    let submittedAt = record.updatedAt || record.createdAt;
-    for (let index = record.audit.length - 1; index >= 0; index -= 1) {
-      if (record.audit[index]?.state === "submitted") {
-        submittedAt = record.audit[index].at;
-        break;
-      }
-    }
-    const ageMs = Date.now() - Date.parse(submittedAt);
-    if (!Number.isFinite(ageMs) || ageMs < input.minSubmittedAgeMs) {
-      return undefined;
-    }
-    return transitionSlotUnlocked(input.productDir, input.slot, ["submitted"], "failed_after_acceptance", {
-      reason: cleanText(requireNonEmpty(input.reason, "reason")),
-      providerResponseSummary: record.providerResponseSummary
-    });
-  });
-}
-
 function scanPaidImageProductLedger(
   productDir: string,
   expectedIdentity?: PaidImageLedgerExpectedIdentity

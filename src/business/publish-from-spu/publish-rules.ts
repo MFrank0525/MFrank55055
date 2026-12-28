@@ -143,8 +143,8 @@ export function resolveProductListPreflightMode(input: {
   return mode;
 }
 
-export function shouldRunPendingTargetProductListPreflight(mode: ProductListPreflightMode): boolean {
-  return mode === "unresolved_disorder";
+export function confirmsProductListIsEmpty(result?: { found: boolean; countText: string }): boolean {
+  return result?.found === false && /^共\s*0\s*条$/u.test(result.countText);
 }
 
 export const OPTIONAL_GRAPHIC_SECTIONS_ARE_OUTSIDE_PUBLISH_FLOW = true;

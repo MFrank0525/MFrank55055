@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LOCKED_FEISHU_CACHE_NAME } from "./locked-feishu-cache.js";
 import { DEFAULT_ARCHIVE_ROOT } from "./archive-main-images.js";
 
 function safeRemove(targetPath: string, removed: string[]): void {
@@ -42,7 +43,7 @@ function clearRuntimeDir(runtimeDir: string, removed: string[]): void {
   }
   for (const entry of fs.readdirSync(runtimeDir, { withFileTypes: true })) {
     // The current run has already written its preflight before cleanup.
-    if (entry.isFile() && entry.name === "preflight.json") continue;
+    if (entry.isFile() && ["preflight.json", LOCKED_FEISHU_CACHE_NAME].includes(entry.name)) continue;
     safeRemove(path.join(runtimeDir, entry.name), removed);
   }
 }

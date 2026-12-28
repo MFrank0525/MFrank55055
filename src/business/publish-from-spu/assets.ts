@@ -10,7 +10,7 @@ import {
 } from "./constants.js";
 import { resolveFeishuAssetRecordForFolder } from "./asset-rules.js";
 import { inspectDecodedImageFile } from "../../utils/image-integrity.js";
-import type { ProductAssets } from "./types.js";
+import type { ProductAssets, PublishFromSpuJobInput } from "./types.js";
 
 function sortZh(items: string[]): string[] {
   return [...items].sort((a, b) => a.localeCompare(b, "zh-CN"));
@@ -232,13 +232,25 @@ function findPrimaryMainImage(productFolder: string): string[] {
   return sortByFileRule(preferWatermarkedPrimaryCandidates(generatedMainCandidates)).slice(0, 1);
 }
 
-export function classifyAssets(productFolder: string, options: { feishuRecordId?: string } = {}): ProductAssets {
+export function classifyAssets(productFolder: string, options: {
+  feishuRecordId?: string;
+  lockedAssets?: PublishFromSpuJobInput["lockedAssets"];
+} = {}): ProductAssets {
   const names = fs.readdirSync(productFolder).sort((a, b) => a.localeCompare(b, "zh-CN"));
   const detailImages: string[] = [];
   const detailExpansionImages: string[] = [];
   const otherFiles: string[] = [];
   let workbookFile: string | undefined;
-  const primaryMainImageSet = new Set(findPrimaryMainImage(productFolder).map((item) => path.resolve(item)));
+  const lockedAssets = options.lockedAssets;
+  const lockedMainImage = lockedAssets && path.resolve(lockedAssets.mainImageFile);
+  if (lockedAssets && lockedMainImage &&
+      (path.dirname(lockedMainImage) !== path.resolve(productFolder) ||
+        crypto.createHash("sha256").update(fs.readFileSync(lockedMainImage)).digest("hex") !== lockedAssets.mainImageDigest)) {
+    throw new Error(`Verified paid main image changed before upload: ${lockedMainImage}`);
+  }
+  const primaryMainImageSet = new Set(
+    lockedMainImage ? [lockedMainImage] : findPrimaryMainImage(productFolder).map((item) => path.resolve(item))
+  );
 
   for (const name of names) {
     const fullPath = path.join(productFolder, name);
@@ -279,7 +291,9 @@ export function classifyAssets(productFolder: string, options: { feishuRecordId?
   }
 
   const mainImages = [...primaryMainImageSet, ...getFixedAuxiliaryImages()];
-  const whiteBackgroundImages = getFeishuWhiteBackgroundImages(productFolder, options.feishuRecordId);
+  const whiteBackgroundImages = lockedAssets
+    ? sortByFileRule(lockedAssets.whiteBackgroundFiles.filter((file) => fs.existsSync(file))).slice(0, 1)
+    : getFeishuWhiteBackgroundImages(productFolder, options.feishuRecordId);
   if (primaryMainImageSet.size === 0) {
     throw new Error(`No generated watermarked main image was found in product folder: ${productFolder}`);
   }

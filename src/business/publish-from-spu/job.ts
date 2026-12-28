@@ -142,7 +142,7 @@ export async function runPublishFromSpuJob(
     }
 
       const classifiedAssets = requiresLocalProductFiles
-        ? classifyAssets(productFolder, { feishuRecordId: input.metadata?.feishuRecordId })
+        ? classifyAssets(productFolder, { feishuRecordId: input.metadata?.feishuRecordId, lockedAssets: input.lockedAssets })
         : {
             workbookFile: undefined,
             mainImages: [],

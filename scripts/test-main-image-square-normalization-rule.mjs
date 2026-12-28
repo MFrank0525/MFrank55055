@@ -46,7 +46,7 @@ const mainImageAssetsSource = ["src/autolist/main-image-provider-action.ts", "sr
 const orchestratorSource = fs.readFileSync("src/autolist/orchestrator.ts", "utf8");
 assert.match(
   mainImageAssetsSource,
-  /recoverExistingRoundOutputs[\s\S]*ensureSquareMainImageFile/,
+  /const result of generationResults[\s\S]*ensureSquareMainImageFile/,
   "Recovered paid-image raw files must pass the same square normalization action before watermark reuse."
 );
 assert.match(
@@ -56,8 +56,8 @@ assert.match(
 );
 assert.match(
   orchestratorSource,
-  /repairMainImageArtifactShapes[\s\S]*assertMainImageCompletionGate[\s\S]*publishDistributedProducts/,
-  "Every publish attempt, including a publish-stage resume, must repair legacy main-image shapes before the completion audit and browser mutation."
+  /assertPaidMainImageIntegrity[\s\S]*assertPublishMainImageSubsetGate[\s\S]*publishDistributedProducts/,
+  "Every publish attempt, including a publish-stage resume, must verify paid image provenance before the completion audit and browser mutation."
 );
 
 fs.rmSync(tempDir, { recursive: true, force: true });

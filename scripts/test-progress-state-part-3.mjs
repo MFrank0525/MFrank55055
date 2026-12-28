@@ -65,7 +65,6 @@ import {
   resolveAutoListingControllerRealtimeProgressSignal,
   resolveAutoListingControllerRuntimeStatus,
   resolveAutoListingControllerIdleStatus,
-  resolveAutoListingControllerDryRunStartDecision,
   resolveAutoListingControllerPublishGroupProgress,
   resolveAutoListingControllerPaidImageRecordId,
   shouldSuppressTerminalFailureBehindNewerProgress,
@@ -147,7 +146,6 @@ import {
   evaluateShopSwitchMenuState,
   evaluateShopTargetSelectionState,
   resolveProductListPreflightMode,
-  shouldRunPendingTargetProductListPreflight,
   shouldRetryPublishFailure,
   shouldStopPublishBatchAfterFailure,
   evaluatePublishResult
@@ -1561,8 +1559,8 @@ assert.equal(
     refreshedBatchChanged: false,
     refreshedBatchComplete: true
   }),
-  "rerun_current_batch",
-  "开始上架 must rerun an unchanged completed Feishu batch without a second confirmation"
+  "report_complete",
+  "An unchanged completed Feishu batch must retain its coverage"
 );
 assert.equal(
   resolveAutoListingControllerStartAfterFeishuRefresh({
@@ -1570,7 +1568,7 @@ assert.equal(
     refreshedBatchChanged: false,
     refreshedBatchComplete: true
   }),
-  "rerun_current_batch"
+  "report_complete"
 );
 assert.equal(
   resolveAutoListingControllerStartAfterFeishuRefresh({
@@ -1578,8 +1576,8 @@ assert.equal(
     refreshedBatchChanged: false,
     refreshedBatchComplete: false
   }),
-  "rerun_current_batch",
-  "开始上架 must also reset an incomplete unchanged Feishu batch"
+  "start_new_or_pending_batch",
+  "An incomplete unchanged Feishu batch continues from existing evidence"
 );
 assert.equal(
   shouldSuppressHistoricalResultInAutoListingControllerStatus({

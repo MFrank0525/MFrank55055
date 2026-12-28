@@ -22,6 +22,7 @@ const CATEGORIES: ProductCategory[] = ["医疗器械", "非处方药", "保健�
 
 export function buildAutoListingBusinessRuleFingerprint(): string {
   const rules = {
+    listingSideEffectGuardVersion: "locked-source-and-verified-paid-slot-v1",
     shops: getShopSpecs(),
     categories: CATEGORIES.map((category) => {
       const plan = getProductCategoryPlan(category);

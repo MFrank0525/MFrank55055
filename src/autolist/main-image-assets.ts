@@ -1,13 +1,12 @@
+import { savePaidMainImageIntegrity } from "./paid-main-image-integrity.js";
 import { MAIN_IMAGE_PROMPT_COUNT, MAIN_IMAGES_PER_PROMPT } from "./feishu-image-prompt-rules.js";
 import { planFailedImageProbe } from "./listing-paid-recovery-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeFileName } from "../utils/path-names.js";
-import { readImageDimensions } from "../utils/image-dimensions.js";
 import { readSimpleWordDocument } from "./docx-lite.js";
 import {
   createPaidImageSubmitCircuit,
-  resolveMissingFixedImageIndexes,
   resolvePaidImageLedgerFailureDisposition,
   resolveVideosBase64SubmitConcurrency
 } from "./image-generation-rules.js";
@@ -28,12 +27,12 @@ import {
   MAIN_IMAGE_COLLAGE_REJECTION_CODE,
   MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT
 } from "./main-image-collage-action.js";
-import { evaluateMainImageSquareRule } from "./main-image-shape-rules.js";
 import { isFullyDecodableImageFile } from "../utils/image-integrity.js";
 import {
   invalidateCompletedPaidImageSlot,
   paidImageProductLedgerDir,
   readPaidImageSlotRecord,
+  reconcileLegacyUnsettledPaidSubmissions,
   sha256File,
   sha256Text,
   summarizePaidImageProductLedger
@@ -156,153 +155,6 @@ function stageWatermarkedFile(options: {
   }
   moveFile(options.watermarkedFile, stagedFile);
   return stagedFile;
-}
-
-async function recoverExistingRoundOutputs(options: {
-  roundDir: string;
-  stageDir: string;
-  productName: string;
-  resolveWatermarkText: (imageIndex: number) => string;
-  startImageIndex: number;
-  protectedFrameFile?: string;
-  paidImageProductLedgerDir: string;
-}): Promise<
-  Array<{
-    stagedFile: string;
-    rawImageFile?: string;
-    imageIndex: number;
-  }>
-> {
-  const recovered: Array<{
-    stagedFile: string;
-    rawImageFile?: string;
-    imageIndex: number;
-  }> = [];
-
-  const startImageIndex = options.startImageIndex;
-  const rawDir = path.join(options.roundDir, "openai-compatible", "raw");
-  const rawCandidates = fs.existsSync(rawDir)
-    ? fs.readdirSync(rawDir)
-        .filter(isCanonicalRawMainImageFileName)
-        .map((name) => path.join(rawDir, name))
-        .filter(isFullyDecodableImageFile)
-    : [];
-  const rawByLocalIndex = new Map(
-    rawCandidates.flatMap((file) => {
-      const match = /^generated-(\d+)/i.exec(path.basename(file));
-      return match && Number(match[1]) === MAIN_IMAGES_PER_PROMPT ? [[Number(match[1]), file] as const] : [];
-    })
-  );
-  const normalizedRawIndexes = new Set<number>();
-  const framedRawIndexes = new Set<number>();
-  for (const [localIndex, rawImageFile] of [...rawByLocalIndex]) {
-    try {
-      await assertMainImageIsSinglePoster({ imageFile: rawImageFile });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!isMainImageCollageRejectionReason(message)) throw error;
-      const slot = options.startImageIndex + localIndex - 1;
-      quarantineRecoveredMainImageCollage({
-        rawImageFile,
-        paidImageProductLedgerDir: options.paidImageProductLedgerDir,
-        slot
-      });
-      rawByLocalIndex.delete(localIndex);
-      continue;
-    }
-    const normalization = await ensureSquareMainImageFile({
-      sourceFile: rawImageFile,
-      evidenceDir: path.join(options.roundDir, "provider-original")
-    });
-    if (normalization.changed) {
-      normalizedRawIndexes.add(localIndex);
-    }
-    if (await ensureMainImageFrameApplied(rawImageFile, options.protectedFrameFile)) {
-      framedRawIndexes.add(localIndex);
-    }
-  }
-  const existingStagedFiles = listImageFiles(options.stageDir);
-  let invalidStagedFileFound = false;
-  for (const stagedFile of existingStagedFiles) {
-    const globalIndexMatch = /(\d+)(?=\.[^.]+$)/.exec(path.basename(stagedFile));
-    const imageIndex = Number(globalIndexMatch?.[1]);
-    const localIndex = imageIndex - startImageIndex + 1;
-    const rawImageFile = rawByLocalIndex.get(localIndex);
-    const expectedWatermarkText = Number.isInteger(imageIndex) ? options.resolveWatermarkText(imageIndex) : "";
-    const stagedShapeValid = (() => {
-      try {
-        return (
-          isFullyDecodableImageFile(stagedFile) &&
-          evaluateMainImageSquareRule(readImageDimensions(stagedFile)).action === "reuse"
-        );
-      } catch {
-        return false;
-      }
-    })();
-    if (
-      !rawImageFile ||
-      !expectedWatermarkText ||
-      !path.basename(stagedFile).includes(expectedWatermarkText) ||
-      normalizedRawIndexes.has(localIndex) ||
-      framedRawIndexes.has(localIndex) ||
-      !stagedShapeValid
-    ) {
-      fs.rmSync(stagedFile, { force: true });
-      invalidStagedFileFound = true;
-      continue;
-    }
-    recovered.push({
-      stagedFile,
-      rawImageFile,
-      imageIndex
-    });
-  }
-  recovered.sort((left, right) => left.imageIndex - right.imageIndex);
-  if (existingStagedFiles.length > 0 && !invalidStagedFileFound) {
-    return recovered;
-  }
-  if (invalidStagedFileFound) {
-    for (const item of recovered) {
-      fs.rmSync(item.stagedFile, { force: true });
-    }
-    recovered.length = 0;
-  }
-
-  const watermarkDir = path.join(options.roundDir, "watermark");
-  const existingRawFiles = [...rawByLocalIndex.entries()].sort((left, right) => left[0] - right[0]);
-  if (existingRawFiles.length === 0) {
-    return recovered;
-  }
-
-  const watermarkCandidates = existingRawFiles.filter(([, rawFile]) => fs.existsSync(rawFile));
-  if (watermarkCandidates.length === 0) {
-    return recovered;
-  }
-
-  for (const [localIndex, rawImageFile] of watermarkCandidates) {
-    const imageIndex = startImageIndex + localIndex - 1;
-    const watermarkText = options.resolveWatermarkText(imageIndex);
-    const [watermarkedFile] = await applyLocalWatermark({
-      inputFiles: [rawImageFile],
-      outputDir: path.join(watermarkDir, String(imageIndex).padStart(2, "0")),
-      watermarkText,
-      protectedFrameFile: options.protectedFrameFile
-    });
-    const stagedFile = stageWatermarkedFile({
-      stageDir: options.stageDir,
-      productName: options.productName,
-      watermarkText,
-      imageIndex,
-      watermarkedFile
-    });
-    recovered.push({
-      stagedFile,
-      rawImageFile,
-      imageIndex
-    });
-  }
-
-  return recovered.sort((left, right) => left.imageIndex - right.imageIndex);
 }
 
 export const MAIN_IMAGE_REUSE_IDENTITY_FILE = "reuse-identity.json";
@@ -601,6 +453,18 @@ export async function generateMainImageAssets(options: {
       );
     }
   }
+  const recordedSlots = new Set(readPaidSlots().map((slot) => slot.slot));
+  for (const index of promptIndexes) {
+    const round = String(index + 1).padStart(2, "0");
+    const rawDir = path.join(taskDir, `main-image-${round}`, "openai-compatible", "raw");
+    const stageDir = path.join(taskDir, "staged", round);
+    if (!recordedSlots.has(index + 1) &&
+        (listImageFiles(rawDir).some((file) => isCanonicalRawMainImageFileName(path.basename(file))) ||
+          listImageFiles(stageDir).length > 0 ||
+          fs.existsSync(path.join(rawDir, "response-01.json")))) {
+      throw new Error(`paid submission safety block: slot ${index + 1} has prior output without its payment record.`);
+    }
+  }
   const processPromptRound = async (promptIndex: number, onlyIndex?: number) => {
     const roundStagedFiles: typeof stagedFiles = [];
     const roundStartImageIndex = promptIndex * options.mainImageExpectedCount + 1;
@@ -614,56 +478,11 @@ export async function generateMainImageAssets(options: {
     fs.writeFileSync(path.join(roundDir, "slot-prompts.json"), JSON.stringify(promptVariants, null, 2), "utf8");
     fs.writeFileSync(path.join(roundDir, "image2-prompt.txt"), promptText + "\n", "utf8");
 
-    const recoveredFiles = await recoverExistingRoundOutputs({
-      roundDir,
-      stageDir,
-      productName,
-      resolveWatermarkText: (candidateImageIndex) => {
-        const assignment = assignments[candidateImageIndex - 1];
-        const shop = assignment ? shopMap.get(assignment.shopCode) : undefined;
-        if (!shop) {
-          throw new Error(`Recovered main image assignment missing shop folder for image ${candidateImageIndex}.`);
-        }
-        return shop.watermarkText;
-      },
-      startImageIndex: roundStartImageIndex,
-      protectedFrameFile,
-      paidImageProductLedgerDir: videosBase64ProductLedgerDir
-    });
-
-    for (const recovered of recoveredFiles) {
-      const assignment = assignments[recovered.imageIndex - 1];
-      const shop = assignment ? shopMap.get(assignment.shopCode) : undefined;
-      if (!shop) {
-        throw new Error(`Recovered main image assignment missing shop folder for image ${recovered.imageIndex}.`);
-      }
-      roundStagedFiles.push({
-        stagedFile: recovered.stagedFile,
-        rawImageFile: recovered.rawImageFile,
-        shopFolder: shop.shopFolder,
-        promptIndex: promptIndex + 1,
-        promptWordFile,
-        imageIndex: recovered.imageIndex
-      });
+    const missingLocalIndexes = [MAIN_IMAGES_PER_PROMPT];
+    if (onlyIndex !== undefined && onlyIndex !== MAIN_IMAGES_PER_PROMPT) {
+      throw new Error(`Invalid fixed local image slot ${onlyIndex}.`);
     }
-
-    const recoveredLocalIndexes = recoveredFiles.map((recovered) => recovered.imageIndex - roundStartImageIndex + 1);
-    const missingLocalIndexes = resolveMissingFixedImageIndexes(recoveredLocalIndexes, options.mainImageExpectedCount)
-      .filter(index => onlyIndex === undefined || onlyIndex === index);
-    const remainingImageCount =
-      options.mainImageCountStrategy === "accept_all" && recoveredFiles.length > 0
-        ? 0
-        : missingLocalIndexes.length;
-
-    if (
-      options.mainImageCountStrategy !== "accept_all" &&
-      recoveredFiles.length >= options.mainImageExpectedCount
-    ) {
-      return roundStagedFiles;
-    }
-    if (remainingImageCount === 0) {
-      return roundStagedFiles;
-    }
+    const remainingImageCount = missingLocalIndexes.length;
 
     const requestedPaidSlots = missingLocalIndexes.map((localIndex) => promptIndex * options.mainImageExpectedCount + localIndex);
     const paidResumePlan = summarizeVideosBase64PaidResumePlan(videosBase64ProductLedgerDir, requestedPaidSlots);
@@ -703,6 +522,9 @@ export async function generateMainImageAssets(options: {
 
     for (const result of generationResults) {
       await assertMainImageIsSinglePoster({ imageFile: result.file });
+      for (const suffix of [".unframed.png", ".frame-ready.png", ".frame.json"]) {
+        fs.rmSync(`${result.file}${suffix}`, { force: true });
+      }
       const normalization = await ensureSquareMainImageFile({
         sourceFile: result.file,
         evidenceDir: path.join(roundDir, "provider-original")
@@ -753,6 +575,9 @@ export async function generateMainImageAssets(options: {
         imageIndex,
         watermarkedFile
       });
+      if (!isFullyDecodableImageFile(stagedFile)) {
+        throw new Error(`Staged main image slot ${imageIndex} failed full decode validation.`);
+      }
 
       roundStagedFiles.push({
         stagedFile,
@@ -773,6 +598,7 @@ export async function generateMainImageAssets(options: {
     options.feishuBatchFingerprint,
     options.feishuRecordId
   );
+  if (fs.existsSync(productDir)) reconcileLegacyUnsettledPaidSubmissions(productDir);
   let paidReplayPreflightSummary = fs.existsSync(productDir)
     ? summarizePaidImageProductLedger(productDir)
     : undefined;
@@ -944,9 +770,17 @@ export async function generateMainImageAssets(options: {
     }
   }
 
-  return {
+  const artifact = {
     promptFile,
-    generatedFiles: finalizeProductFolders(stagedFiles, productName, options.feishuRecordId || options.taskId),
+    generatedFiles: finalizeProductFolders(stagedFiles, productName, options.feishuRecordId),
     simulated: false
   };
+  savePaidMainImageIntegrity({
+    taskDir,
+    taskId: options.taskId,
+    batchFingerprint: options.feishuBatchFingerprint,
+    recordId: options.feishuRecordId,
+    ledgerRoot: options.paidImageSubmissionLedgerDir
+  }, artifact);
+  return artifact;
 }

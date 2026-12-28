@@ -1,11 +1,13 @@
+import { assertNewListingTargetsAvailable } from "./listing-duplicate-preflight.js";
+import { assertPaidMainImageIntegrity } from "./paid-main-image-integrity.js";
+import { resolveLockedFeishuCache } from "./locked-feishu-cache.js";
 import { resolveFeishuImagePromptArtifact } from "./feishu-image-prompt-artifact.js";
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDecodedImageFile } from "../utils/image-integrity.js";
 import { generateMainImageAssets } from "./main-image-assets.js";
 import {
-  recoverMainImageArtifactForPublish,
-  repairMainImageArtifactShapes
+  recoverMainImageArtifactForPublish
 } from "./main-image-square-action.js";
 import { archiveUnwatermarkedMainImages, resolveArchiveProductName } from "./archive-main-images.js";
 import { appendProcessedImages, readProcessedImages } from "./file-batch.js";
@@ -456,6 +458,22 @@ async function executeTaskChain(
       const productPlan = getProductCategoryPlan(current.feishuProductRecord?.productCategory);
       const scenePlanArtifact = resolvePromptArtifact(false);
       assertNotPaused(pauseSignalFile, current.taskId, step);
+      if (!simulateOnly && shouldPreflightDoudianPublishSession({ simulateOnly, startStep, endStep })) {
+        if (!current.feishuProductRecord) throw new Error("查重需要锁定的飞书商品。");
+        await assertNewListingTargetsAvailable({
+          runtimeDir,
+          runtimeRootDir: path.dirname(runtimeDir),
+          shopRootDir,
+          taskId: current.taskId,
+          record: current.feishuProductRecord,
+          assertNotPaused: () => assertNotPaused(pauseSignalFile, current.taskId, step),
+          onProgress: (message) => {
+            appendEvent(eventFile, createEvent("info", step, message, current.taskId));
+            current = recordTaskProgress(current, step, message);
+            markProgress();
+          }
+        });
+      }
       const mainImageArtifact = await generateMainImageAssets({
         runtimeDir,
         taskId: current.taskId,
@@ -697,6 +715,7 @@ async function executeTaskChain(
       }
       const distributedFolders = current.shopDistributionArtifact.distributedFolders;
       assertNotPaused(pauseSignalFile, current.taskId, step);
+      let verifiedMainImages: ReturnType<typeof assertPaidMainImageIntegrity> | undefined;
       if (!simulateOnly) {
         const publishMainImageArtifact =
           current.mainImageArtifact ||
@@ -705,24 +724,15 @@ async function executeTaskChain(
             distributedFolders,
             imagesPerPrompt: mainImageExpectedCount
           });
-        const repaired = await repairMainImageArtifactShapes({
-          artifact: publishMainImageArtifact,
-          evidenceDir: path.join(runtimeDir, "tasks", current.taskId, "main-image-shape-evidence"),
-          onProgress: (message) => {
-            appendEvent(eventFile, createEvent("info", step, message, current.taskId));
-            current = recordTaskProgress(current, step, message);
-            markProgress();
-          }
-        });
-        current = {
-          ...current,
-          mainImageArtifact: repaired.artifact,
-          lastUpdatedAt: new Date().toISOString(),
-          notes:
-            repaired.normalizedFileCount > 0
-              ? [...current.notes, `Normalized ${repaired.normalizedFileCount} legacy main image file(s) before publish.`]
-              : current.notes
-        };
+        if (!current.feishuProductRecord) throw new Error("Publishing requires a locked Feishu record.");
+        verifiedMainImages = assertPaidMainImageIntegrity({
+          taskDir: path.join(runtimeDir, "tasks", current.taskId),
+          taskId: current.taskId,
+          batchFingerprint: feishuBatchFingerprint,
+          recordId: current.feishuProductRecord.recordId,
+          ledgerRoot: paidImageSubmissionLedgerDir
+        }, publishMainImageArtifact);
+        current = { ...current, mainImageArtifact: publishMainImageArtifact, lastUpdatedAt: new Date().toISOString() };
       }
       assertPublishMainImageSubsetGate({
         task: current,
@@ -735,6 +745,7 @@ async function executeTaskChain(
         distributedFolders,
         productIdentity: currentProductIdentity,
         feishuProductRecord: current.feishuProductRecord,
+        verifiedMainImages,
         productListPreflightMode,
         simulateOnly,
         assertNotPaused: () => assertNotPaused(pauseSignalFile, current.taskId, step),
@@ -888,7 +899,12 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
   const runId = path.basename(resolved.runtimeDir);
   const startedAt = new Date().toISOString();
   const logFile = path.join(resolved.runtimeDir, "logs", "run.log");
-  const lockedFeishuProductRecords = loadFeishuProductRecords(resolved.input.feishuProductDataFile);
+  const lockedProductDataFile = resolveLockedFeishuCache({
+    runtimeDir: resolved.runtimeDir,
+    canonicalFile: resolved.input.feishuProductDataFile,
+    resume: Boolean(resolved.input.resumeSourceImagePath)
+  });
+  const lockedFeishuProductRecords = loadFeishuProductRecords(lockedProductDataFile);
   const feishuBatchFingerprint = buildFeishuBatchFingerprint(lockedFeishuProductRecords);
   const businessRuleFingerprint = buildAutoListingBusinessRuleFingerprint();
   const feishuProductRecords = resolved.input.sourceCorrection
@@ -958,7 +974,7 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
   setLogFile(logFile);
 
   try {
-    const preflight = buildAutoListingPreflightSummary(resolved);
+    const preflight = buildAutoListingPreflightSummary({ ...resolved, input: { ...resolved.input, feishuProductDataFile: lockedProductDataFile } });
     writeJson(resolved.preflightFile, preflight);
     if (preflight.errors.length > 0) {
       throw new Error(`Auto-listing preflight failed: ${preflight.errors.join(" ")}`);
@@ -1070,7 +1086,7 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
     }
 
     let workingState = state;
-    const protectedCleanupAssetFiles = collectProtectedCleanupAssetFiles(resolved.input.feishuProductDataFile);
+    const protectedCleanupAssetFiles = collectProtectedCleanupAssetFiles(lockedProductDataFile);
     for (const task of workingState.tasks) {
       workingState = {
         ...workingState,
@@ -1092,7 +1108,7 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
           resolved.input.titleDir,
           resolved.input.titleCount,
           resolved.input.qualificationDir,
-          resolved.input.feishuProductDataFile,
+          lockedProductDataFile,
           resolved.input.shopRootDir,
           resolved.input.imageGenerationProvider,
           resolved.input.imageGenerationConfigFile,

@@ -21,7 +21,7 @@
     "titleCount": 20,
     "maxImagesPerRun": 0,
     "simulateOnly": false,
-    "clearTestOutputsBeforeRun": true,
+    "clearTestOutputsBeforeRun": false,
     "startStep": "source_images_discovered",
     "productListPreflightMode": "known_sequence",
     "endStep": "done"
