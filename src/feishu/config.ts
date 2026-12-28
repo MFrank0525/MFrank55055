@@ -7,6 +7,7 @@ const FIELD_MAP_KEYS: Array<keyof FeishuBitableFieldMap> = [
   "genericName",
   "brand",
   "spu",
+  "mainImageSceneCandidateText",
   "mainImageHeadlineCandidateText",
   "mainImageSubtitleCandidateText",
   "mainImageSellingPointCandidateText",
@@ -99,6 +100,13 @@ export function loadFeishuBitableConfig(configFile: string): FeishuBitableConfig
     output[key] = readOptionalString(fieldMap[key]);
     return output;
   }, {} as FeishuBitableFieldMap);
+  const promptFields = [
+    "mainImageSceneCandidateText",
+    "mainImageHeadlineCandidateText",
+    "mainImageSubtitleCandidateText",
+    "mainImageSellingPointCandidateText"
+  ] as const;
+  for (const key of promptFields) readString(normalizedFieldMap[key], `fieldMap.${key}`);
   const categoryOnlyFieldKeys = new Set<keyof FeishuBitableFieldMap>(CATEGORY_ONLY_FIELD_MAP_KEYS);
   const configuredFieldKeys = FIELD_MAP_KEYS.filter((key) => normalizedFieldMap[key] && !categoryOnlyFieldKeys.has(key));
 
@@ -110,7 +118,7 @@ export function loadFeishuBitableConfig(configFile: string): FeishuBitableConfig
     viewId: (input.viewId || envViewId || parsedUrl.viewId || "").trim() || undefined,
     pageSize: input.pageSize || 100,
     fieldMap: normalizedFieldMap,
-    requiredFields: input.requiredFields?.length ? input.requiredFields : configuredFieldKeys
+    requiredFields: [...new Set([...(input.requiredFields?.length ? input.requiredFields : configuredFieldKeys), ...promptFields])]
   };
 }
 

@@ -650,7 +650,6 @@ export async function generateWithOpenAiCompatibleProvider(options: {
       pid?: number;
     };
   };
-  feishuPromptRevisionVerified?: boolean;
   onProgress?: (message: string) => void;
 }): Promise<Array<{ file: string; submitId: string }>> {
   fs.mkdirSync(options.downloadDir, { recursive: true });
@@ -970,18 +969,10 @@ export async function generateWithOpenAiCompatibleProvider(options: {
   const generateVideosBase64ImageAttempt = async (absoluteImageIndex: number): Promise<{ file: string; submitId: string }> => {
     const paddedImageIndex = String(absoluteImageIndex).padStart(2, "0");
     const ledgerSlot = (options.paidImageLedger?.slotOffset || 0) + absoluteImageIndex;
-    let promptText = buildPromptForImageIndex(absoluteImageIndex);
-    let requestBody = JSON.stringify(buildVideosBase64JsonBody(promptText));
-    let requestDigest = sha256Text(requestBody);
-    let promptDigest = sha256Text(promptText);
-    const originalRequestDigest = requestDigest;
-    const originalPromptDigest = promptDigest;
-    const policyCompatiblePromptDigest = originalPromptDigest;
-    const rebuildVideosBase64Request = (): void => {
-      requestBody = JSON.stringify(buildVideosBase64JsonBody(promptText));
-      requestDigest = sha256Text(requestBody);
-      promptDigest = sha256Text(promptText);
-    };
+    const promptText = buildPromptForImageIndex(absoluteImageIndex);
+    const requestBody = JSON.stringify(buildVideosBase64JsonBody(promptText));
+    const requestDigest = sha256Text(requestBody);
+    const promptDigest = sha256Text(promptText);
     const requestFile = path.join(options.downloadDir, "request-" + paddedImageIndex + ".json");
     const responseFile = path.join(options.downloadDir, "response-" + paddedImageIndex + ".json");
     const targetFile = path.join(options.downloadDir, "generated-" + paddedImageIndex + ".png");
@@ -1039,22 +1030,13 @@ export async function generateWithOpenAiCompatibleProvider(options: {
           slotAction.action === "retry_failed_after_acceptance" && "record" in slotAction
             ? (slotAction.record?.reason || "")
             : "";
-        const policyFallbackCorrectionAuthorized =
-          slotAction.action === "retry_failed_after_acceptance" &&
-          /operator-authorized correction of obsolete neutral policy fallback/i.test(failedAfterAcceptanceReason) &&
-          Boolean(slotAction.record?.audit.some((entry) =>
-            entry.state === "failed_after_acceptance" && isPaidImagePolicyCompatibilityReason(entry.reason || "")
-          ));
         const fixedSlotRecovery =
           slotAction.action === "retry_failed_after_acceptance" && "record" in slotAction
             ? resolvePaidImageFixedSlotRecovery({
-                failureReason: policyFallbackCorrectionAuthorized
-                  ? `content_policy correction: ${failedAfterAcceptanceReason}`
-                  : failedAfterAcceptanceReason,
+                failureReason: failedAfterAcceptanceReason,
                 audit: slotAction.record?.audit || [],
                 recordedPromptDigest: slotAction.record?.promptDigest || "",
-                policyCompatiblePromptDigest,
-                feishuPromptRevisionVerified: options.feishuPromptRevisionVerified,
+                policyCompatiblePromptDigest: promptDigest,
                 nowMs: Date.now()
               })
             : { action: "bubble" as const, usePolicyCompatiblePrompt: false, deferMs: 0 };
@@ -1068,7 +1050,7 @@ export async function generateWithOpenAiCompatibleProvider(options: {
           isPaidImagePolicyCompatibilityReason(failedAfterAcceptanceReason)
         ) {
           throw normalizeImageGenerationError(
-            `feishu_source_reselection_required: fixed slot ${ledgerSlot} was rejected by provider content policy; preserve the fixed prompt structure and regenerate local-Qwen scenes from a new Feishu candidate selection.`
+            `feishu_source_reselection_required: fixed slot ${ledgerSlot} was rejected by provider content policy; the locked Feishu scene and copy require review before this slot can proceed.`
           );
         }
         if (
@@ -1080,11 +1062,6 @@ export async function generateWithOpenAiCompatibleProvider(options: {
             `${MAIN_IMAGE_COLLAGE_RETRY_EXHAUSTED_CODE}: fixed slot ${ledgerSlot} produced ${retry.rejectedOutputCount}/${retry.maxOutputs} rejected collage outputs; preserving evidence and refusing further paid retries.`
           );
         }
-        const allowFailedAfterAcceptanceDigestChange =
-          slotAction.action === "retry_failed_after_acceptance" &&
-          (isPaidImagePolicyCompatibilityReason(failedAfterAcceptanceReason) || policyFallbackCorrectionAuthorized) &&
-          options.feishuPromptRevisionVerified === true &&
-          slotAction.record?.promptDigest !== promptDigest;
         allowExistingSubmittedTaskImport =
           slotAction.action !== "retry_failed_before_acceptance" && slotAction.action !== "retry_failed_after_acceptance";
         slotAction = reservePaidImageSlot({
@@ -1093,7 +1070,6 @@ export async function generateWithOpenAiCompatibleProvider(options: {
           requestDigest,
           promptDigest,
           owner: options.paidImageLedger?.owner || { pid: process.pid },
-          allowFailedAfterAcceptanceDigestChange,
           allowFailedBeforeAcceptanceRequestDigestChange:
             slotAction.action === "retry_failed_before_acceptance" &&
             preparedReferenceImagePath !== options.sourceImagePath
@@ -1443,7 +1419,6 @@ export async function generateWithOpenAiCompatibleProvider(options: {
           audit: slotAction.record.audit || [],
           recordedPromptDigest: slotAction.record.promptDigest || "",
           policyCompatiblePromptDigest,
-          feishuPromptRevisionVerified: options.feishuPromptRevisionVerified,
           nowMs: Date.now()
         });
         if (recovery.action === "defer_to_supervisor") {

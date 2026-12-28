@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import "./test-main-image-copy-rotation-rule.mjs";
 import { normalizeFeishuProductRecord, validateFeishuProductRecord } from "../dist/src/feishu/product-records.js";
 import { parseMainImageCandidateText } from "../dist/src/autolist/selling-point-rules.js";
 
@@ -20,7 +19,7 @@ assert.deepEqual(
 
 const config = { appToken: "app", tableId: "tbl", fieldMap: {
   userCognitionName: "用户认知名", genericName: "通用名称", brand: "品牌", spu: "SPU",
-  mainImageHeadlineCandidateText: "主图主标题", mainImageSubtitleCandidateText: "主图副标题",
+  mainImageSceneCandidateText: "主图场景", mainImageHeadlineCandidateText: "主图主标题", mainImageSubtitleCandidateText: "主图副标题",
   mainImageSellingPointCandidateText: "主图卖点", titleKeywordText: "标题关键词",
   titleSuffixText: "标题固定后缀", productPriceText: "产品价格", specTemplate: "规格模板",
   shortTitle: "导购短标题", productCategory: "产品类目", qualificationImages: "资质图片",
@@ -29,6 +28,7 @@ const config = { appToken: "app", tableId: "tbl", fieldMap: {
   healthFunction: "", specification: "", shelfLife: "", storageCondition: ""
 } };
 const fields = {
+  主图场景: Array.from({ length: 20 }, (_, i) => `场景${i+1}`).join("\n"),
   用户认知名: "医用唇部保湿凝胶", 通用名称: "医用聚乙二醇润护敷料", 品牌: "延草纲目",
   SPU: "湘械注准20212141816", 产品类目: "医疗器械", 主图主标题: "唇部干燥护理\n唇部水润防护",
   主图副标题: "日常润护\n清爽保湿", 主图卖点: "聚乙二醇成分\n保湿润护\n清透凝胶\n便携管装\n日常可用",
@@ -49,17 +49,15 @@ for (const item of selected) assert.ok(["聚乙二醇成分", "保湿润护", "�
 const lockedRefresh = normalizeFeishuProductRecord({
   recordId: "rec-1",
   fields: { ...fields, 主图主标题: "不应覆盖的新标题", 主图副标题: "不应覆盖的新副标题", 主图卖点: "新一\n新二\n新三\n新四\n新五" }
-}, config, { lockedMainImageCopyRecord: normalized });
+}, config, normalized);
 assert.equal(lockedRefresh.sellingPointText, normalized.sellingPointText, "A pending locked batch must preserve selected copy");
 assert.equal(lockedRefresh.mainImageHeadlineCandidateText, normalized.mainImageHeadlineCandidateText);
 assert.equal(lockedRefresh.mainImageSubtitleCandidateText, normalized.mainImageSubtitleCandidateText);
 assert.equal(lockedRefresh.mainImageSellingPointCandidateText, normalized.mainImageSellingPointCandidateText);
 assert.deepEqual(validateFeishuProductRecord(normalized), []);
 assert.equal(normalized.detailExpansionImages[0].fileToken, "detail-token");
-assert.throws(() => normalizeFeishuProductRecord({ recordId: "rec-too-few", fields: { ...fields, 主图卖点: "卖点一\n卖点二\n卖点三\n卖点四" } }, config), /至少需要5个不同候选内容/);
+assert.match(validateFeishuProductRecord(normalizeFeishuProductRecord({ recordId: "rec-too-few", fields: { ...fields, 主图卖点: "甲，乙，丙，丁" } }, config)).join(), /主图卖点.*当前4条/);
 
 assert.deepEqual(parseMainImageCandidateText("1、0.9%浓度，60g/支\n2、便携管装；清透凝胶｜日常可用\n官方正品"),
   ["0.9%浓度", "60g/支", "便携管装", "清透凝胶", "日常可用", "官方正品"]);
-assert.throws(() => normalizeFeishuProductRecord({ recordId: "rec-insufficient", fields: {
-  ...fields, 主图卖点: "官方正品，甲，乙，丙，丁，丁"
-} }, config), /医用唇部保湿凝胶.*rec-insufficient.*主图卖点.*只有4个/);
+assert.match(validateFeishuProductRecord(normalizeFeishuProductRecord({ recordId: "rec-insufficient", fields: { ...fields, 主图卖点: "官方正品，甲，乙，丙，丁，丁" } }, config)).join(), /主图卖点.*当前4条/);

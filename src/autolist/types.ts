@@ -1,3 +1,4 @@
+import type { FeishuImagePrompt } from "./feishu-image-prompt-rules.js";
 import type { FeishuProductRecord } from "../feishu/types.js";
 import type { ProductListPreflightMode } from "../business/publish-from-spu/publish-rules.js";
 import type { PublishTargetIdentity } from "./publish-identity.js";
@@ -96,22 +97,12 @@ export interface SellingPointArtifact {
 }
 
 export interface ScenePlanArtifact {
-  caseId?: string;
   artifactFile: string;
-  promptFile: string;
-  rawFile: string;
-  prompts: string[];
-  extractedFile?: string;
-  wordFiles?: string[];
-  plannerModel?: string;
-  plannerVersion?: string;
-  generatedAt?: string;
-  sellingPointDigest?: string;
-  simulated: boolean;
+  prompts: FeishuImagePrompt[];
+  wordFiles: string[];
 }
 
 export interface MainImageGeneratedFile {
-  publishImageDigest?: string;
   imageFile: string;
   rawImageFile?: string;
   shopFolder?: string;
@@ -123,7 +114,6 @@ export interface MainImageGeneratedFile {
 }
 
 export interface MainImageArtifact {
-  sceneImageSet?: string;
   promptFile: string;
   generatedFiles: MainImageGeneratedFile[];
   simulated: boolean;
@@ -223,14 +213,6 @@ export interface ImageTaskState {
   notes: string[];
   sellingPointArtifact?: SellingPointArtifact;
   scenePlanArtifact?: ScenePlanArtifact;
-  mainImagePromptRevisions?: Array<{
-    revisionId: string;
-    sellingPointDigest: string;
-    previousSellingPointDigest: string;
-    sellingPointText: string;
-    previousSellingPointText: string;
-    createdAt: string;
-  }>;
   mainImageArtifact?: MainImageArtifact;
   titleSheetArtifact?: TitleSheetArtifact;
   metadataArtifact?: MetadataArtifact;

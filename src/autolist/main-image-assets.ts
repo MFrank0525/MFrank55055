@@ -1,5 +1,5 @@
-import { assertOriginalFailedPrompts, planFailedImageProbe } from "./listing-paid-recovery-rules.js";
-import { parseSelectedMainImageCopy } from "./selling-point-rules.js";
+import { MAIN_IMAGE_PROMPT_COUNT, MAIN_IMAGES_PER_PROMPT } from "./feishu-image-prompt-rules.js";
+import { planFailedImageProbe } from "./listing-paid-recovery-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeFileName } from "../utils/path-names.js";
@@ -19,11 +19,7 @@ import {
   shouldApplyDefaultMainImageFrame
 } from "./main-image-frame-rules.js";
 import { buildMainImageProductionPrompt } from "./main-image-visual-direction-rules.js";
-import { scorePoster, weights, POSTER_RUBRIC } from "./poster-score-rules.js";
-import { atomicWriteJson } from "../utils/atomic-file.js";
-import { diversityBySlot, inspectMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
-import { isMainImageSceneAdherenceAccepted } from "./main-image-scene-adherence-rules.js";
-import { inspectMainImageSceneAdherence } from "./main-image-scene-adherence-action.js";
+import { inspectMainImageSetVisualQuality } from "./main-image-visual-quality-action.js";
 import { ensureSquareMainImageFile } from "./main-image-square-action.js";
 import {
   archiveRejectedMainImageCollage,
@@ -32,10 +28,6 @@ import {
   MAIN_IMAGE_COLLAGE_REJECTION_CODE,
   MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT
 } from "./main-image-collage-action.js";
-import { library } from "./scene-learning.js";
-import { captureImages } from "./scene-capture-action.js";
-import { recordSceneImages } from "./scene-feedback-action.js";
-import { digestMainImagePromptSource, assertPromptWordRevisionMatches } from "./main-image-prompt-revision-rules.js";
 import { evaluateMainImageSquareRule } from "./main-image-shape-rules.js";
 import { isFullyDecodableImageFile } from "../utils/image-integrity.js";
 import {
@@ -198,7 +190,7 @@ async function recoverExistingRoundOutputs(options: {
   const rawByLocalIndex = new Map(
     rawCandidates.flatMap((file) => {
       const match = /^generated-(\d+)/i.exec(path.basename(file));
-      return match ? [[Number(match[1]), file] as const] : [];
+      return match && Number(match[1]) === MAIN_IMAGES_PER_PROMPT ? [[Number(match[1]), file] as const] : [];
     })
   );
   const normalizedRawIndexes = new Set<number>();
@@ -470,9 +462,6 @@ export async function generateMainImageAssets(options: {
   brandedGenericName: string;
   brand?: string;
   wordFiles: string[];
-  scenePrompts?: string[];
-  sceneCaseId?: string;
-  feishuPromptRevisionVerified?: boolean;
   imageGenerationProvider: ImageGenerationProvider;
   imageGenerationConfigFile: string;
   mainImageExpectedCount: number;
@@ -491,7 +480,7 @@ export async function generateMainImageAssets(options: {
   const taskDir = ensureTaskDir(options.runtimeDir, options.taskId);
   const promptFile = writePromptSummary(taskDir, options.wordFiles);
   const shopFolders = filterShopFoldersByCodes(resolveShopFolders(options.shopRootDir), options.shopCodes);
-  const promptCount = options.promptCount || 5;
+  const promptCount = options.promptCount ?? MAIN_IMAGE_PROMPT_COUNT;
   const shopCodes = options.shopCodes || shopFolders.map((item) => shopCodeFromFolder(item.shopFolder));
   const imagesPerShop = options.imagesPerShop || options.mainImageExpectedCount;
   const totalExpectedImageCount = promptCount * options.mainImageExpectedCount;
@@ -501,7 +490,7 @@ export async function generateMainImageAssets(options: {
     imagesPerShop,
     totalImageCount: totalExpectedImageCount
   });
-  if (options.wordFiles.length < promptCount) {
+  if (options.mainImageExpectedCount !== MAIN_IMAGES_PER_PROMPT || options.wordFiles.length !== promptCount) {
     throw new Error("Main image generation requires " + promptCount + " Word prompt file(s), got " + options.wordFiles.length + ".");
   }
   if (shopFolders.length < shopCodes.length) {
@@ -533,6 +522,27 @@ export async function generateMainImageAssets(options: {
     options.onProgress?.(
       `Reused ${reuseSeed.copiedRawImageCount} current-product raw main image(s) from ${reuseSeed.sourceTaskDir || "previous task"}.`
     );
+  }
+  const promptIndexes = Array.from({ length: promptCount }, (_, index) => index);
+  const rounds = options.wordFiles.map((promptWordFile) => {
+    const basePromptText = buildImageEditPromptFromWord({
+      paragraphs: readSimpleWordDocument(promptWordFile),
+      promptWordFile
+    });
+    return {
+      promptWordFile,
+      promptVariants: {
+        1: buildMainImageProductionPrompt({
+          basePromptText,
+          hasFixedFrame: Boolean(protectedFrameFile),
+          frameContract: MAIN_IMAGE_FRAME_SAFE_ZONE_PROMPT_CONTRACT
+        })
+      } as Record<number, string>
+    };
+  });
+  const allPrompts = rounds.map(({ promptVariants }) => promptVariants[1]);
+  if (new Set(allPrompts).size !== totalExpectedImageCount) {
+    throw new Error("Main image plan contains duplicate or missing slot prompts.");
   }
   if (options.simulateOnly) {
     return {
@@ -578,52 +588,19 @@ export async function generateMainImageAssets(options: {
     submitId?: string;
     imageIndex: number;
   }> = [];
-  if (options.enforceVisualQuality && (options.scenePrompts?.length !== promptCount ||
-      options.scenePrompts.some(prompt => !prompt.trim()))) {
-    throw new Error(`Main-image scene adherence gate requires exactly ${promptCount} local-Qwen scene prompts.`);
-  }
-  const approved = options.enforceVisualQuality ? parseSelectedMainImageCopy(options.sellingPointText) : undefined;
-  // Validate every Word source and compose the entire set before the first paid submission.
-  const promptIndexes = Array.from({ length: promptCount }, (_, index) => index);
-  const rounds = promptIndexes.map((promptIndex) => {
-    const promptWordFile = options.wordFiles[promptIndex];
-    const wordParagraphs = readSimpleWordDocument(promptWordFile);
-    if (options.scenePrompts) {
-      assertPromptWordRevisionMatches({
-        paragraphs: wordParagraphs,
-        sellingPointText: options.sellingPointText,
-        scenePrompt: options.scenePrompts[promptIndex] || ""
-      });
+  const readPaidSlots = () => {
+    if (!fs.existsSync(path.join(videosBase64ProductLedgerDir, "product.json"))) return [];
+    return Array.from({ length: totalExpectedImageCount }, (_, index) =>
+      readPaidImageSlotRecord({ productDir: videosBase64ProductLedgerDir, slot: index + 1 })
+    ).filter((slot): slot is NonNullable<typeof slot> => Boolean(slot));
+  };
+  for (const paidSlot of readPaidSlots()) {
+    if (paidSlot.promptDigest !== sha256Text(allPrompts[paidSlot.slot - 1])) {
+      throw normalizeImageGenerationError(
+        `paid submission safety block: paid slot ${paidSlot.slot} does not match its locked Feishu prompt.`
+      );
     }
-    const basePromptText = buildImageEditPromptFromWord({
-      paragraphs: wordParagraphs,
-      promptWordFile
-    });
-    const promptVariants = Object.fromEntries(
-      Array.from({ length: options.mainImageExpectedCount }, (_, variantIndex) => {
-        const localIndex = variantIndex + 1;
-        return [
-          localIndex,
-          buildMainImageProductionPrompt({
-            basePromptText,
-            roundIndex: promptIndex,
-            variantIndex,
-            hasFixedFrame: Boolean(protectedFrameFile),
-            frameContract: MAIN_IMAGE_FRAME_SAFE_ZONE_PROMPT_CONTRACT
-          })
-        ];
-      })
-    );
-    return { promptWordFile, promptVariants };
-  });
-  const allPrompts = rounds.flatMap(({ promptVariants }) => Object.values(promptVariants));
-  if (new Set(allPrompts).size !== totalExpectedImageCount) {
-    throw new Error("Main image plan contains duplicate or missing slot prompts.");
   }
-  const readPaidSlots = () => Array.from({length: totalExpectedImageCount}, (_, i) =>
-    readPaidImageSlotRecord({productDir: videosBase64ProductLedgerDir, slot: i + 1})
-  ).filter((slot): slot is NonNullable<typeof slot> => !!slot);
-  if (fs.existsSync(videosBase64ProductLedgerDir)) assertOriginalFailedPrompts(readPaidSlots(), allPrompts);
   const processPromptRound = async (promptIndex: number, onlyIndex?: number) => {
     const roundStagedFiles: typeof stagedFiles = [];
     const roundStartImageIndex = promptIndex * options.mainImageExpectedCount + 1;
@@ -721,7 +698,6 @@ export async function generateMainImageAssets(options: {
           pid: process.pid
         }
       },
-      feishuPromptRevisionVerified: options.feishuPromptRevisionVerified,
       onProgress: (message) => options.onProgress?.(`Prompt ${promptIndex + 1}/${promptCount}: ${message}`)
     });
 
@@ -940,8 +916,7 @@ export async function generateMainImageAssets(options: {
     throw roundFailure;
   }
   stagedFiles.sort((left, right) => left.imageIndex - right.imageIndex);
-  let sceneImageSet: string | undefined;
-  if (options.enforceVisualQuality && approved && options.scenePrompts) {
+  if (options.enforceVisualQuality) {
     const qualityImageFiles = stagedFiles.map((item) => {
       if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
         throw new Error(`Main-image visual quality gate is missing raw image ${item.imageIndex}.`);
@@ -949,9 +924,8 @@ export async function generateMainImageAssets(options: {
       const unframedFile = `${item.rawImageFile}.unframed.png`;
       return fs.existsSync(unframedFile) ? unframedFile : item.rawImageFile;
     });
-    let qualityReport;
     try {
-      qualityReport = await inspectMainImageSetVisualQuality({
+      const qualityReport = await inspectMainImageSetVisualQuality({
         imageFiles: qualityImageFiles,
         reportFile: path.join(taskDir, "main-image-visual-quality-report.json"),
         expectedImageCount: totalExpectedImageCount,
@@ -968,80 +942,10 @@ export async function generateMainImageAssets(options: {
         `Main-image visual quality audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-    const sceneAuditImages = stagedFiles.map((item) => {
-      if (!item.rawImageFile || !fs.existsSync(item.rawImageFile)) {
-        throw new Error(`Main-image scene adherence audit is missing final raw image ${item.imageIndex}.`);
-      }
-      const scenePrompt = options.scenePrompts?.[item.promptIndex - 1];
-      if (!scenePrompt) {
-        throw new Error(`Main-image scene adherence audit is missing scene prompt ${item.promptIndex}.`);
-      }
-      return {
-        imageIndex: item.imageIndex,
-        imageFile: item.rawImageFile,
-        scenePrompt,
-        frameFile: protectedFrameFile
-      };
-    });
-    let sceneReport;
-    try {
-      sceneReport = await inspectMainImageSceneAdherence({
-        images: sceneAuditImages,
-        approved,sourceImagePath:options.sourceImagePath,
-        reportFile: path.join(taskDir, "main-image-scene-adherence-report.json"),
-        onProgress: options.onProgress
-      });
-      const diversity = diversityBySlot(qualityReport, totalExpectedImageCount);
-      const scores = sceneReport.items.map(item => ({
-        slot: item.imageIndex, ...scorePoster(item, diversity[item.imageIndex - 1])
-      }));
-      atomicWriteJson(path.join(taskDir, "poster-scores.json"), {
-        rubric: POSTER_RUBRIC, weights, scores, unverified: sceneReport.failures
-      });
-      options.onProgress?.("主图六维评估符合学习条件 " + scores.filter(s => s.eligible).length + "/" + totalExpectedImageCount);
-      const rejectedImages = sceneReport.items
-        .filter((item) => !isMainImageSceneAdherenceAccepted(item))
-        .map((item) => item.imageIndex);
-      rejectedImages.push(...(sceneReport.failures||[]).map(f=>f.imageIndex));
-      options.onProgress?.(
-        sceneReport.ok
-          ? `Local vision scene adherence audit recorded: ${sceneReport.items.length} images; model=${sceneReport.model}.`
-          : `Local vision scene adherence advisory recorded without blocking delivery: images=${rejectedImages.join(",") || "unknown"}; model=${sceneReport.model}.`
-      );
-    } catch (error) {
-      options.onProgress?.(
-        `Local vision scene adherence audit unavailable without blocking delivery: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-    try {
-      const source = {
-        batch: options.feishuBatchFingerprint, record: options.feishuRecordId,
-        taskId: options.taskId, revision: digestMainImagePromptSource(options.sellingPointText),
-        prompts: options.scenePrompts, qualityReport
-      };
-      const report = sceneReport;
-      sceneImageSet = captureImages(library, source, options.sceneCaseId, caseId =>
-        recordSceneImages(library, caseId, source, stagedFiles.map(item => {
-          const prompt = rounds[item.promptIndex - 1].promptVariants[(item.imageIndex - 1) % options.mainImageExpectedCount + 1];
-          const paid = readPaidImageSlotRecord({ productDir, slot: item.imageIndex });
-          if (paid?.state !== "completed" || paid.promptDigest !== sha256Text(prompt)) {
-            throw new Error(`Slot ${item.imageIndex} lacks a completed payment record for this exact prompt. Skipping mixed-revision feedback.`);
-          }
-          return {
-            slot: item.imageIndex, round: item.promptIndex, shop: shopCodeFromFolder(item.shopFolder),
-            prompt, imageDigest: sha256File(item.stagedFile), rawImageDigest: sha256File(item.rawImageFile!)
-          };
-        }), report));
-      if (sceneImageSet) options.onProgress?.("Local scene feedback image set: " + sceneImageSet);
-      else options.onProgress?.("Scene feedback unavailable. Production continues.");
-    } catch {
-      console.warn("Scene feedback progress unavailable.");
-    }
   }
 
   return {
     promptFile,
-    sceneImageSet,
     generatedFiles: finalizeProductFolders(stagedFiles, productName, options.feishuRecordId || options.taskId),
     simulated: false
   };

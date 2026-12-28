@@ -1,4 +1,4 @@
-// On-demand, read-only test of the project's two dedicated connections.
+// On-demand, read-only test of the project's publishing connection.
 // No navigation, login, shop switch, editor interaction, history or tab creation.
 import path from "node:path";
 import {existingShopBrowser,attachOwnedBrowser,disconnectAutomationBrowserConnections} from "../dist/src/browser/launch.js";
@@ -6,10 +6,6 @@ import {acquireBrowserProfileLease,releaseBrowserProfileLease} from "../dist/src
 import {doudianHoldIn} from "../dist/src/browser/doudian-access-rules.js";
 import {detectCurrentShopName,isDoudianLoginRequired} from "../dist/src/business/publish-from-spu/shop-switch-action.js";
 import {SHOP_SPECS} from "../dist/src/autolist/shop-rules.js";
-import {library} from "../dist/src/autolist/scene-learning.js";
-import {webDirectory} from "../dist/src/autolist/scene-web-queue.js";
-import {binding} from "./scene-web.mjs";
-import {withTab,inspect} from "./scene-web-browser.mjs";
 
 async function probe(leaseFile,work) {
   const lease={leaseFile};
@@ -47,22 +43,6 @@ async function shop() {
       shop:matched.length===1?matched[0].watermarkText:undefined,mainShop:matched.length===1&&matched[0].shopCode==="11"};
   } finally { await disconnectAutomationBrowserConnections(); }
 }
-async function teacher(){
-  const url=binding(library);
-  if(!url)return {ok:false,state:"unbound"};
-  return withTab(async page=>{
-    if(page.url()!==url){
-      const route=new URL(page.url()).pathname;
-      const boundLink=await page.locator('a[href="'+new URL(url).pathname+'"]').count()===1;
-      return {ok:false,state:"wrong-topic",fixedTopic:false,boundLink,
-        current:route==="/"?"home":route.startsWith("/a/chat/s/")?"conversation":route.includes("login")?"login":"other",
-        editor:await page.locator("textarea:visible").count()===1, samePath:route===new URL(url).pathname};
-    }
-    const state=await inspect(page,url);
-    return {ok:true,state:state.generating?"generating":"ready",fixedTopic:true};
-  });
-}
 const doudian=await probe(path.resolve("data/auto-listing/control/doudian-browser-owner.json"),shop);
-const deepseek=await probe(path.join(webDirectory(library),"owner.json"),teacher);
-console.log(JSON.stringify({doudian,deepseek},null,2));
-if(!doudian.ok||!deepseek.ok)process.exitCode=1;
+console.log(JSON.stringify({doudian},null,2));
+if(!doudian.ok)process.exitCode=1;

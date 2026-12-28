@@ -2,72 +2,79 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeScenePromptWordFiles } from "../dist/src/autolist/scene-word-docs.js";
+import { resolveFeishuImagePromptArtifact } from "../dist/src/autolist/feishu-image-prompt-artifact.js";
+import { buildFeishuImagePrompts } from "../dist/src/autolist/feishu-image-prompt-rules.js";
 import { buildImageEditPromptFromWord } from "../dist/src/autolist/main-image-assets.js";
 import { buildMainImageProductionPrompt } from "../dist/src/autolist/main-image-visual-direction-rules.js";
-import { MAIN_IMAGE_SINGLE_POSTER_PROMPT_CONTRACT } from "../dist/src/autolist/main-image-collage-action.js";
-import { readSimpleWordDocument } from "../dist/src/autolist/docx-lite.js";
+import { parseSelectedMainImageCopy } from "../dist/src/autolist/selling-point-rules.js";
+import { hasIncompleteFixedMainImageRoundFiles } from "../dist/src/autolist/resume-artifacts.js";
+import { readSimpleWordDocument, writeSimpleWordDocument } from "../dist/src/autolist/docx-lite.js";
+import { normalizeFeishuProductRecord } from "../dist/src/feishu/product-records.js";
+
+const scenes = Array.from({ length: 21 }, (_, i) => `${i + 1}、场景${i + 1}，室内光线, 保留标点。`);
+const headlines = Array.from({ length: 20 }, (_, i) => `主标题${i + 1}`);
+const subtitles = Array.from({ length: 20 }, (_, i) => `副标题${i + 1}`);
+const sellingPoints = Array.from({ length: 100 }, (_, i) => `卖点${i + 1}`);
+const lookup = (text) => ({ type: 1, value: [{ text, type: "text" }] });
+const record = normalizeFeishuProductRecord({ recordId: "rec-feishu", fields: {
+  主图场景: lookup(scenes.join("\n")),
+  主图主标题: lookup(headlines.join("、")),
+  主图副标题: lookup(subtitles.join("；")),
+  主图卖点: lookup([...sellingPoints, "官方正品"].join("，"))
+}}, { fieldMap: {} });
+const prompts = buildFeishuImagePrompts(record);
+const copy = prompts.map((prompt) => parseSelectedMainImageCopy(prompt.sellingPointText));
+assert.deepEqual(prompts.map((prompt) => prompt.scenePrompt), scenes.slice(0, 20).map((scene) => scene.split("、")[1]));
+assert.equal(new Set(copy.map((item) => item.headline)).size, 20);
+assert.equal(new Set(copy.map((item) => item.subtitle)).size, 20);
+assert.ok(copy.every((item) => item.sellingPoints.length === 5));
+assert.deepEqual(new Set(copy.flatMap((item) => item.sellingPoints)), new Set(sellingPoints));
+assert.throws(() => buildFeishuImagePrompts({...record,
+  mainImageSceneCandidateText: [...scenes.slice(0, 19), "20、" + scenes[0].split("、")[1]].join("\n")
+}), /20份不同场景/);
+assert.throws(() => buildFeishuImagePrompts({...record,
+  mainImageSellingPointCandidateText: [...sellingPoints.slice(0, 4), "官方正品"].join("，")
+}), /5条不同候选/);
+const limited = buildFeishuImagePrompts({...record,
+  mainImageHeadlineCandidateText: headlines[0], mainImageSubtitleCandidateText: subtitles[0],
+  mainImageSellingPointCandidateText: sellingPoints.slice(0, 6).join("，")
+});
+const sets = limited.map((prompt) => parseSelectedMainImageCopy(prompt.sellingPointText).sellingPoints.sort().join());
+assert.equal(new Set(sets.slice(0, 6)).size, 6);
+assert.equal(new Set(limited.map((prompt) => prompt.scenePrompt)).size, 20);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-dynamic-image-prompts-"));
-const approvedSource = "突出放大的有设计感的艺术字：唇部干燥护理，尺寸略小一些的有设计感的艺术字：日常清爽润护，官方正品，聚乙二醇成分，保湿润护，清透凝胶，便携管装，日常可用，图示产品的使用步骤，突出产品使用部位。";
-assert.throws(() => buildImageEditPromptFromWord({
-  paragraphs: [approvedSource.replace("便携管装，日常可用，", ""), "地点类别：home-care。"],
-  promptWordFile: "missing-two-points.docx"
-}), /ten-part/);
-const wordFiles = writeScenePromptWordFiles({
-  mainImageWorkDir: tmp,
-  sellingPointText: approvedSource,
-  prompts: [
-    "地点类别：home-care。唇部护理场景,产品居中,水润光效",
-    "保湿润护场景,凝胶特写,蓝白电商",
-    "日常护理场景,包装放大,功能模块",
-    "使用步骤场景,局部示意,高转化排版",
-    "成分质感场景,透明凝胶,光影层次"
-  ],
-  promptCount: 5
-});
-
-assert.equal(wordFiles.length, 5);
-const paragraphs = readSimpleWordDocument(wordFiles[0]);
-assert.deepEqual(paragraphs, [
-  approvedSource,
-  "地点类别：home-care。唇部护理场景,产品居中,水润光效"
-]);
-
-const variablePrompt = buildImageEditPromptFromWord({
-  paragraphs,
-  promptWordFile: wordFiles[0]
-});
-const modelPrompt = buildMainImageProductionPrompt({
-  basePromptText: variablePrompt,
-  roundIndex: 0,
-  variantIndex: 0,
-  hasFixedFrame: false
-});
-assert.match(modelPrompt, /固定生成契约 single-source-product-poster-v7/);
-assert.match(modelPrompt, /主标题必须采用清晰可读的定制艺术字/);
-assert.match(modelPrompt, /副标题小一级，卖点再小一级/);
-assert.match(modelPrompt, /每条卖点配一个与内容直接相关/);
-assert.match(modelPrompt, /商品是唯一第一视觉焦点/);
-assert.match(modelPrompt, /互动关系中明确的动作必须可见，不能仅用风景或道具代替人物动作/);
-assert.match(modelPrompt, /第一眼认出商品，第二眼读主标题/);
-assert.match(modelPrompt, /绝不缩小或遮挡商品/);
-assert.match(modelPrompt, /已审核产品文案｜随产品变化/);
-assert.match(modelPrompt, /当前轮产品场景｜随产品和轮次变化/);
-assert.match(modelPrompt, /主标题：唇部干燥护理/);
-assert.match(modelPrompt, /副标题：日常清爽润护/);
-assert.match(modelPrompt, /核心卖点：聚乙二醇成分；保湿润护；清透凝胶；便携管装；日常可用/);
-assert.equal(modelPrompt.includes("突出放大的有设计感的艺术字"), false);
-assert.equal(modelPrompt.includes("官方正品"), false);
-assert.equal(modelPrompt.includes("图示产品的使用步骤"), false);
-assert.equal(modelPrompt.includes(paragraphs[1]), true);
-assert.match(modelPrompt, /禁止四宫格、九宫格、2×2网格、4合1、拼图/u);
-assert.match(
-  modelPrompt,
-  /强制画幅约束：最终输出必须为严格的1:1正方形画布（宽度=高度）/,
-  "dynamic Feishu prompts must retain the paid main-image square-canvas contract"
-);
-assert.equal(modelPrompt.includes("主图输出文字护栏"), false);
-assert.equal(modelPrompt.includes("正向提示词"), false);
-assert.equal(modelPrompt.includes("反向提示词"), false);
-assert.match(modelPrompt, /情境代入：平视中景/);
+try {
+  const input = { runtimeDir: tmp, taskId: "image-001", batchFingerprint: "batch-1", record, create: true };
+  const artifact = resolveFeishuImagePromptArtifact(input);
+  const allRequests = artifact.wordFiles.map((promptWordFile, slot) => {
+    const paragraphs = readSimpleWordDocument(promptWordFile);
+    assert.deepEqual(paragraphs, [prompts[slot].sellingPointText, prompts[slot].scenePrompt]);
+    const basePromptText = buildImageEditPromptFromWord({ paragraphs, promptWordFile });
+    const request = buildMainImageProductionPrompt({ basePromptText, hasFixedFrame: false });
+    assert.ok(request.includes(prompts[slot].scenePrompt));
+    assert.ok(request.includes(`主标题：${copy[slot].headline}\n副标题：${copy[slot].subtitle}\n核心卖点：${copy[slot].sellingPoints.join("；")}`));
+    assert.match(request, /强制画幅约束/);
+    assert.match(request, /单张完整海报/);
+    assert.doesNotMatch(request, /官方正品|地点类别|文字系统/);
+    return request;
+  });
+  assert.equal(new Set(allRequests).size, 20);
+  const recovery = { runtimeDir: tmp, taskId: input.taskId, expectedImagesPerRound: 1, expectedPromptCount: 2 };
+  const addRaw = (round) => {
+    const dir = path.join(tmp, "tasks", input.taskId, `main-image-0${round}`, "openai-compatible", "raw");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync("input/fixed-main-images/辅助图02.png", path.join(dir, "generated-01.png"));
+  };
+  addRaw(1);
+  assert.equal(hasIncompleteFixedMainImageRoundFiles(recovery), true);
+  addRaw(2);
+  assert.equal(hasIncompleteFixedMainImageRoundFiles(recovery), false);
+  assert.deepEqual(resolveFeishuImagePromptArtifact({...input, create: false}), artifact);
+  assert.throws(() => resolveFeishuImagePromptArtifact({...input, batchFingerprint: "batch-2", create: false}), /locked batch/);
+  writeSimpleWordDocument(artifact.wordFiles[0], [prompts[1].sellingPointText, prompts[1].scenePrompt]);
+  assert.throws(() => resolveFeishuImagePromptArtifact({...input, create: false}), /Word prompt 1/);
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log("Feishu twenty-prompt rule passed");

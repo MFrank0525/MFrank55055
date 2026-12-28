@@ -12,18 +12,23 @@ export function hasIncompleteFixedMainImageRoundFiles(options: {
   runtimeDir: string;
   taskId: string;
   expectedImagesPerRound: number;
+  expectedPromptCount?: number;
 }): boolean {
   const taskDir = path.join(options.runtimeDir, "tasks", options.taskId);
   if (!fs.existsSync(taskDir)) {
     return false;
   }
   const expected = Array.from({ length: options.expectedImagesPerRound }, (_, index) => index + 1);
-  const roundDirs = fs
-    .readdirSync(taskDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && /^main-image-\d+$/i.test(entry.name))
-    .map((entry) => path.join(taskDir, entry.name, "openai-compatible", "raw"))
-    .filter((dir) => fs.existsSync(dir));
-  return roundDirs.some((rawDir) => {
+  const rounds = options.expectedPromptCount === undefined
+    ? fs.readdirSync(taskDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^main-image-\d+$/i.test(entry.name))
+        .map((entry) => entry.name)
+    : Array.from({ length: options.expectedPromptCount }, (_, index) =>
+        `main-image-${String(index + 1).padStart(2, "0")}`
+      );
+  return rounds.some((round) => {
+    const rawDir = path.join(taskDir, round, "openai-compatible", "raw");
+    if (!fs.existsSync(rawDir)) return options.expectedPromptCount !== undefined;
     const candidateNames = fs.readdirSync(rawDir).filter((name) => /^generated-(\d+).*\.(png|jpe?g|webp)$/i.test(name));
     const indexes = new Set(
       candidateNames.flatMap((name) => {
@@ -31,7 +36,8 @@ export function hasIncompleteFixedMainImageRoundFiles(options: {
         return match && isFullyDecodableImageFile(path.join(rawDir, name)) ? [Number(match[1])] : [];
       })
     );
-    return candidateNames.length > 0 && expected.some((index) => !indexes.has(index));
+    return (candidateNames.length > 0 || options.expectedPromptCount !== undefined) &&
+      expected.some((index) => !indexes.has(index));
   });
 }
 

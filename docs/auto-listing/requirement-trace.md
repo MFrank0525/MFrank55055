@@ -13,7 +13,6 @@
 
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
-| Stop repeatedly selecting the same main-image headline, subtitle and selling-point set | Replace stateless random draws with a deterministic per-record rotation keyed by the candidate-column digest; choose an unused combination with maximum difference from the last selection and start a new cycle only after every combination is used | `test-main-image-copy-rotation-rule.mjs` proves deterministic preview, maximum-difference selection, 24-combination exhaustion and candidate-digest reset | verified |
 | Keep records in the same refresh visually distinct | Every refresh also excludes exact combinations already selected for earlier records in that refresh; unavoidable reuse occurs only when the candidate space has no alternative | Same-refresh cross-record collision regression | verified |
 | Preserve the locked batch while allowing future batches to advance | Read-only refreshes do not mutate history; the orchestrator commits the locked selection once per batch, atomically. Pending same-batch asset refresh preserves the original candidate columns and `sellingPointText` | Idempotent batch-commit regression; locked-refresh source-field regression | verified |
 | Prevent fixed copy from being selected as a variable selling point | `官方正品` is filtered from both normal rotation and content-policy revision candidates, while remaining exactly once in the immutable ten-part structure | Rotation regression with `官方正品` deliberately present in the Feishu candidate pool | verified |
@@ -22,8 +21,6 @@
 
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
-| Enforce the local visual model contract | The primary Qwen VL 8B reader uses the instruct adapter. A disputed transcript may receive a single blind Qwen 3.6 35B check. Both must complete with valid structured output | scripts/test-main-image-scene-adherence-rule.mjs |
-| Reject incompatible local model installations before paid or publish work | A shared local-vision contract preflights model metadata and rejects thinking renderer/parser, missing vision/completion capability, response-model mismatch, thinking content, empty content, incomplete termination and malformed JSON | `test-main-image-scene-adherence-rule.mjs`; `doctor:auto-listing` exact capability output | verified |
 | Validate OCR and scene interpretation | Compare local models against labeled, identical inputs and keep the independent frame crop | scripts/poster-benchmark.mjs |
 | Preserve accepted paid results across the gate-version fingerprint change without weakening identity isolation | The migration command accepts only the exact current batch, one failed `main_images_generated` task with the legacy empty-response error, 20 generated files, 20 completed/zero unsafe paid slots and zero publish entries; it revalidates all 20 images before atomically upgrading state/result fingerprints and writing hashed evidence | Runtime `20261126-123813` passed 20/20 under v6; migration evidence records old/new fingerprints, old state/result hashes, report hash, ledger summary and zero publish entries; two deep audits passed | verified-live |
 
@@ -35,10 +32,8 @@
 | Keep the park-camping palette consistent with its sunny daytime scene | The scene palette now uses grass green, sky blue and tent red; the obsolete dusk-blue direction is removed | Visual-direction regression and exact five-prompt preflight | verified |
 | Prevent paid validation from using obsolete scene documents or existing slots | Rebuilt five two-paragraph Word files from the validated beach, mountain, city-street, vehicle and park-camping plan; all five new prompt-derived test IDs have no prior ledger match | Exact prompt/test-ID preflight, live Feishu check, provider read-only task check, all doctor modes, representative simulation and two independent deep audits | verified |
 | Validate the corrected palette and brand-frame spacing on five real provider images | Submitted exactly five isolated non-publishable quality-test slots with five unique task IDs; traditional quality passed with warm-gold `0/5`, and all five locations/products passed the v2 scene gate, but manual inspection found every title started above the then-required 23% boundary | Evidence under `palette-frame-v4-paid-20261126`; no image was published | superseded-by-frame-clearance-rule |
-| Make the old 23% breathing room a fail-closed visual condition | The v4 local-vision gate built a focused `68%×23%` crop and rejected content above the old boundary | Pixel crop regression and five-image negative replay | superseded-by-frame-clearance-rule |
 | Strengthen generation placement with a 24% title boundary | Fixed-frame prompts bound the title/subtitle group to `24%–42%` | Paid tasks consistently produced visually clear titles at about 14%–15%, proving the old boundary stricter than the actual no-overlap requirement | superseded-by-frame-clearance-rule |
 | Keep the proven constraints while accepting the user-approved visual result | `full-bleed-visible-frame-guide-v6` retains the single white-image/frame reference, immutable frame, explicit title group, full-bleed canvas, preserved raw output, one-time frame overlay and fail-closed visual gate; only the excessive boundary changes to a `13%` protected region and `14%–42%` title band | Paid task `task_24QvEc8QkIyNRumP12dXmAisAXGQFz8k` passes the v5 frame-clearance replay: scene, product and brand frame pass; the focused crop contains no title or marketing foreground | verified-live |
-| Keep local visual verification bounded for production | The visual gate uses the non-thinking instruct contract, one shared structured-response parser, an 8192-token context, a 2048-token maximum response and the existing five-minute hard timeout | Real generated-image replay completed with gate `local-qwen-vl-instruct-frame-clearance-audit-v6`, exact model identity and `ok=true` | verified-live |
 
 ## 2026-11-25 main-image palette and brand-frame spacing correction
 
@@ -54,9 +49,7 @@
 | --- | --- | --- | --- |
 | Remove the dirty red/black brand-frame residue without changing the logo or wordmark | A deterministic cleaner preserves original pixels and writes `default-main-image-frame-v2.png`; production references only the cleaned version | `test-main-image-frame-rule.mjs`; rendered alpha-composite inspection | implemented-unverified |
 | Prevent the model from learning and duplicating the fixed brand bar | Provider reference is always the Feishu white-background product image; the clean frame is composed exactly once after generation | Frame source regression and provider-reference source assertion | implemented-unverified |
-| Make five rounds and four variants materially different | A versioned five-direction matrix controls palette, scene type and layout; every slot receives its own composition contract. Visual and scene audits retain evidence and emit advisories, but model-owned content quality never blocks delivery; artifact count and file integrity remain hard gates | `test-main-image-visual-quality-rule.mjs`; `test-main-image-scene-adherence-rule.mjs`; request-prompt digest assertions | implemented-unverified |
 | Preserve visual-quality evidence without letting model-content heuristics halt delivery | A versioned 20-image audit records count, shape, near-duplicates, warm-gold overuse and round palette homogeneity before product folders are finalized; findings are advisory, while missing files and invalid artifact counts still fail closed | Synthetic bad/good set regression plus production-wiring regression | implemented-unverified |
-| Reject scene-planner content that crosses the current-product boundary | Every one of the five structured scene records is validated before program-owned product and people constraints are appended | `test-local-qwen-scene-planner-rule.mjs` | verified |
 
 ## 2026-11-22 exact publish-section navigation recovery
 
@@ -94,21 +87,11 @@
 | Prevent old resume state from bypassing the new rule | The detector version and full prompt contract participate in the business-rule fingerprint, invalidating incompatible resume artifacts | Fingerprint source assertion in `test-main-image-no-collage-rule.mjs` | verified |
 | Apply the new rule prospectively without reopening completed products | Completed old-fingerprint runtime/evidence can prove that a historical batch was closed, but cannot enter current-rule artifact audits or resume; unfinished old-fingerprint runtime remains invalid | Audit-boundary assertions and two independent deep-audit runs | verified |
 
-## 2026-11-19本地千问prompt-length false rejection recovery
-
-| Requirement | Implementation | Verification | Status |
-| --- | --- | --- | --- |
-| Explain why the locked fourth product stopped before image generation | All three本地千问replies contained five complete current-product keyword paragraphs; the recently added hard 100–150-character validator rejected only lengths 153–157 | Run `20261119-192607`, task `image-002`; raw reply replay reports five prompts on every attempt | verified |
-| Keep structured scene fields within bounded, usable lengths | Each local-Qwen record has one controlled `locationConcept` plus five text fields (`userNeed`, consumer moment, environment, mood and interaction) of 4–80 characters, with exactly five validated scene records | `test-local-qwen-scene-planner-rule.mjs` | verified |
-| Resume without submitting another本地千问request | When the exact saved request text still matches, recovery validates newest-to-oldest raw attempts, writes `local-qwen-extracted.txt`, and reuses the first complete current-product set | Saved-raw recovery regression; three current runtime raw files replay successfully | verified |
-| Rehydrate selling points before recovering本地千问output | A saved `selling-points.txt` proves disk continuity but no longer advances the generated resume job past `selling_points_loaded`; the locked Feishu record is reloaded into memory before prompt recovery | Resume-runtime evidence red-before-green regression in `test-progress-state-part-3.mjs`; first continuation failure remained pre-paid and pre-publish | verified |
-
 ## 2026-11-19 policy-rejected main-image correction
 
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
 | Never replace the fixed relay prompt with an invented neutral prompt | Content-policy rejection now fails with `feishu_source_reselection_required`; the neutral still-life fallback builder and retry-request writer were removed | Provider rule regression; active source contains no neutral fallback builder | verified |
-| Keep Feishu copy,本地千问prompts and Word prompts in one atomic revision | Changing any of `主图主标题`、`主图副标题`、`主图卖点` creates a new source digest, forces a fresh call to the fixed本地千问conversation, regenerates all five Word files, and validates Word paragraph 2/3 against the current source and本地千问prompt before provider submission | Revision `feishu-source-f8479da5c1902772`; digest `f8479da5c1902772...`; `test-main-image-prompt-revision-rule.mjs` | verified |
 | Replace only the four obsolete fallback images | Slots 07/13/14/16 were evidence-checked, archived, invalidated and resubmitted with new prompt digests; all other completed slots were reused | Provider tasks `task_WQ92...`, `task_C1WA...`, `task_KseL...`, `task_o06G...`; four slot ledgers are `completed`; regenerated product files exist | verified |
 | Cancel review for the already-submitted bad image without touching other products | Exact shop-07 product `3854879546667040921` was uniquely located and withdrawn; its publish runtime and prior manifest were archived, and only its canonical manifest entry was changed to `pending/not_checked` | `shop07-unlisted-confirmed.png`; correction archive `withdrawn-shop07`; remaining six submitted entries unchanged | verified |
 | Keep the listing workflow paused after correction | Correction ran as a standalone image action and never invoked publish; the existing pause request remains present | process check and pause control file | verified |
@@ -972,7 +955,6 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | Requirement | Implementation | Verification | Status |
 | --- | --- | --- | --- |
 | Make a Feishu control command start work even if its acknowledgement cannot be delivered | The Hermes router creates the controller task before sending its acknowledgement, and every operator reply has a ten-second bound; a stalled adapter can no longer gate or cancel the business action | `test-hermes-auto-listing-command-router.py` includes a forever-hanging adapter; installed profile verification and live channel doctor pass | verified |
-| Consume the structurally updated product-information headers exactly as they exist in Feishu | The canonical field map now reads `主图主标题`, `主图副标题`, and `主图卖点`; title/subtitle select one candidate each and selling points select three, then reconstruct the complete fixed-format product-selling-point text before本地千问| Full live read-only query reports 11 valid records, no invalid records, schema/field-map version 5, batch fingerprint `58b15a92cc54728f5ee75a9f`; source/config rule regressions pass | verified |
 | Preserve the fixed frame without modifying it or allowing generated content to cover it | Provider transport now handles only the two generation references; the fixed frame is applied only after the generated output exists and has been normalized to 800×800 | Frame rule regression; all 20 generated target images match every one of the reference frame's 67,254 opaque pixels | verified |
 | Continue the same paid batch without refreshing Feishu or replaying completed work | The standard continue entrypoint resumed run `20261119-110859` on the same locked fingerprint; all 20 fixed slots completed, images were distributed, and the first Doudian target published successfully | Controller log `auto-listing-controller-20261119-111111.log`; live status advanced to target 2/20 | verified, flow running |
 
@@ -1018,18 +1000,6 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | Prevent the simplified prompt path from silently removing the spatial reference again | Frame preparation is a required action for every framed brand and its layout version remains in the business-rule fingerprint, invalidating incompatible resume artifacts | `test-main-image-frame-rule.mjs`; business fingerprint regression; paid manifest records the generated `layout-reference.png` as the sole provider reference | verified |
 | Make headline, subtitle and selling-point graphics visibly different across all 20 images | The five-round/four-variant matrix assigns `文字系统01` through `文字系统20`; every slot defines a unique headline treatment, subtitle carrier, selling-point icon family and arrangement | 20-way uniqueness regression; paid representative systems 01/05/09/13/17 were visually inspected and produced distinct treatments; system 17 is cool teal to remove the former coral/color-direction contradiction | verified |
 
-## 2026-11-25 Local-Qwen need-matched scene planning
-
-| Requirement | Implementation | Verification | Status |
-| --- | --- | --- | --- |
-| Explain why scene optimization looked healthy but still produced repeated environments | The old planner compared free-form scene text rather than canonical location identity, while the old vision audit accepted its own need/environment booleans without hard-comparing the rendered location to the target; consequently two differently worded targets could both render as beach and still report success | Paid v2 images 01 and 04 are both visually beach scenes; the upgraded local vision run identifies image 04 as `beach` and rejects a `sports` target with `observed location beach does not match target sports` | verified |
-| Make real user need the source of every scene | Local Qwen emits an explicit `userNeed`; all five scenes must anchor to the product name plus approved main/subtitle and express that same job in five materially different consumption moments | Real sunscreen preflight `local-qwen-need-scene-preflight-v5-20261125` produced outdoor picnic, commute, sport, travel and outdoor social sunscreen scenes | verified |
-| Keep features and credentials from masquerading as needs | Official-genuine, sterile, device-grade, ingredient and technology phrases are stripped from the need anchor and rejected when used as `userNeed`; unsupported medical inference and abstract efficacy claims fail before paid generation | `test-local-qwen-scene-planner-rule.mjs`; real v6 call reduced the credential-heavy input to `防晒；面部防晒` and produced no sterile/device need | verified |
-| Remove fixed scene roles without losing 20-way differentiation | People, hands, steps, product-only presentation, palette and lighting are selected only when they explain the current need; four compositions and 20 typography systems provide visual variation without overwriting the local scene | Prompt-contract and 20-way uniqueness regressions; five paid representative outputs visually inspected | verified |
-| Keep all scene planning local and browser-free | The only scene-planner network target is local Ollama; planner source and step documentation are guarded against Playwright, browser automation and external HTTP(S) scene sources | `test-local-qwen-scene-planner-rule.mjs`; obsolete-path search; `doctor:auto-listing` exact-model probe | verified |
-| Reject semantically repeated or internally contradictory scene plans | Planner v6 requires one controlled `locationConcept` per record, exact agreement between that concept and the Chinese environment, and five unique concepts; exact product titles cannot stand in for a user job | Real v6 sunscreen plan produced `beach`, `mountain`, `city-street`, `vehicle`, `park-camping`; synonym, multi-location, mismatch and duplicate regressions fail closed | verified |
-| Audit generated posters and filter learning evidence | Compare the reference, text, dominant product, scene and six-dimensional score before delivery. Model warnings exclude affected rounds from positive learning | scripts/test-scene-learning.mjs and scripts/test-scene-rollout.mjs |
-
 ## 2026-12-18 上架启动失败与历史状态误报
 
 20:30 的启动请求已经到达项目。刷新时仅识别到四个有效主图卖点，校验抛错发生在新任务写入之前。项目只保留了旧批次的完成记录，旧日志清理后状态查询显示退出原因未知。随后只读复查飞书时，该条新记录已有五个有效卖点。没有保存失败时的原始单元格，无法断定当时的分隔格式或具体编辑过程。
@@ -1063,39 +1033,3 @@ Final pre-delivery evidence: full rule closure, all Doctor modes and representat
 | 完成后仅清理同批次的临时续跑指令 | 运行文件生命周期、监督器 | 批次和完成状态隔离测试 | verified |
 
 已逐个复核 20 个不同店铺、20 个水印和全部发布回执。收尾后再次预演续跑返回批次已完成，没有待处理商品。切换菜单的改动通过了规则及模拟测试，未对已完成商品再次执行真实发布。
-
-## 2026-12-19 店铺真实主图持续学习
-
-| 需求 | 实现 | 验证 | 状态 |
-| --- | --- | --- | --- |
-| 与 20 店上架顺序完全一致，本店处理完方可换店 | shop-study-rules、shop-study-worker | test-shop-study 逐店和跨日回归，最近上架计划逐项核对，01 店正式启动 | verified |
-| 每店销量前 200 和近期上架，复核商品和真实主图 | shop-study-browser | 实店时间与销量双排序、虚拟表格回读及重复记录拒绝 | verified |
-| 优先电商罗盘近七日的成交与明确来源，区分老品重上 | shop-study-compass | 实店商品卡和流量渠道核对，跨店、期间、图片不符和非投放口径回归 | verified |
-| 风格、主副标题、卖点和场景供后续生产参考 | shop-study-learn、shop-study-store-action、主图轮换与千问场景模块 | 本地千问实图识别和原图抽验，经验准入、去重和同分选择测试 | verified |
-| 持续学习，生产优先，换底模后能恢复 | scene-worker、shop-study-backup | 备份与空目录恢复校验，暂停、原店续跑、主索引损坏回退测试 | verified |
-| 网页分析按 3 到 5 秒随机间隔串行进行 | analysis-pace、学习窗口及 DeepSeek 操作 | 取值范围、实店读取和本地页面回归 | verified |
-
-验证状态针对实现与实测样本。20 店实际进度以本机有序回执为准，未轮到的店不记作完成。
-
-## 2026-12-19 专项权重与自主学习核验
-
-| 需求 | 实现 | 验证 | 状态 |
-| --- | --- | --- | --- |
-| 读图、训练、验收、启用各自可查，断开 Codex 可执行 | scene-worker、commerce-scheduler、commerce-audit | macOS 进程来源和连续多轮本机收据，test-commerce-training | verified |
-| 在本机核心模型上专项训练，验证实际参数更新 | commerce-lora、weight_audit、scene-lora | 本机张量差值、有效增量、逐层检查和冷加载 | verified |
-| 找出薄弱环节并检验后续效果 | commerce-training-rules、commerce_objective、commerce-deployment | 常量预测、基线对照、分组隔离、训练系数和退步退出测试 | verified |
-| 换模型保留和复用私有能力 | commerce-retention、commerce-transfer、commerce-bridge | 从独立备份恢复 10 个权重文件，73 张留出主图复测并另做 3 条推理，异构摘要拒绝直挂 | verified |
-| 核对标题、版式、企业名称，隔离标注冲突 | shop-study-ocr、shop-study-quality、shop-study-validate | 本机原图抽查、两处实际冲突复现和连续独立复核回执 | verified |
-| 平台节奏和暂停依据可追溯 | analysis-pace、doudian-access-action、shop-study-browser | 跨页并发拒绝、离线暂停测试、03 与 04 店等待回执 | verified |
-| 验证事件经上架项目飞书原会话提醒，原店复核再续跑 | shop-study-alert、shop-study-review | 原消息与会话只读核对，模拟投递、重试和去重，02 店实际恢复 | verified |
-
-通过指实现及所列验证。飞书真实送达以首次新事件的接口回执为准，未制造验证。专项准入和实际转化效果另行按后续新样本检验。
-
-## 2026-12-19 空闲自主补学与独立评判
-
-| 需求 | 实现 | 验证 | 状态 |
-| --- | --- | --- | --- |
-| 接电时沿用本机任务，空闲复读存档、隔离异常和补练错项 | commerce-awake、shop-study-worker、commerce-practice | test-commerce-autonomy、test-shop-study-review、空闲补入 37 张训练图及 05 店原进度恢复 | verified |
-| 独立核对每轮更新和备份复现 | commerce-self-check、audit-commerce-learning | 第 10 轮本机仅用备份复测 32 张，另有损坏与过期测试 | verified |
-| 老师盲评，纠偏只能回到已复核训练项，禁止测试泄漏 | commerce-teacher、scene-web、commerce-practice | test-commerce-teacher、固定话题五品类真实回执、独立复算一项训练纠偏及六项拒绝 | verified |
-| 跨店复验、封存后新商品对照、退步退出 | shop-study-benefit、commerce-forward、commerce-bridge | test-shop-study、test-commerce-forward、test-commerce-training，真实证据不足的旧经验退出 | verified |

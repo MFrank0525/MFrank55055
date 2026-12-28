@@ -1,21 +1,11 @@
+import { resolveFeishuImagePromptArtifact } from "./feishu-image-prompt-artifact.js";
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeFileName } from "../utils/path-names.js";
-import { readSimpleWordDocument } from "./docx-lite.js";
 import { loadFeishuProductRuntimeRecord } from "./feishu-products.js";
-import { getProductCategoryPlan } from "./product-category.js";
+import type { FeishuSourceCorrection } from "./feishu-source-correction-rules.js";
 import type { FeishuProductRecord } from "../feishu/types.js";
-import type { ScenePlanArtifact, SellingPointArtifact, ShopDistributionArtifact } from "./types.js";
-import { digestMainImagePromptSource } from "./main-image-prompt-revision-rules.js";
-import {
-  LOCAL_QWEN_SCENE_MODEL,
-  LOCAL_QWEN_SCENE_PLANNER_VERSION,
-  validateScenePlanArtifact
-} from "./qwen-scene-planner.js";
-
-function existingOrFallback(filePath: string): string {
-  return fs.existsSync(filePath) ? filePath : "";
-}
+import type { AutoListingRunState, ScenePlanArtifact, SellingPointArtifact, ShopDistributionArtifact } from "./types.js";
 
 function readShopFolders(shopRootDir: string): string[] {
   return fs
@@ -56,106 +46,57 @@ function selectExpectedProductFolders(options: {
   return selected;
 }
 
+// Resume recreates the task list, so check both durable copies before replacing it.
+export function assertResumeFeishuRecordId(options: {
+  stateFile: string;
+  resultFile: string;
+  taskId: string;
+  sourceImagePath: string;
+  expectedRecordId: string;
+}): void {
+  const source = path.resolve(options.sourceImagePath);
+  for (const file of [options.stateFile, options.resultFile]) {
+    if (!fs.existsSync(file)) continue;
+    const checkpoint = JSON.parse(fs.readFileSync(file, "utf8")) as Pick<AutoListingRunState, "tasks">;
+    for (const task of checkpoint.tasks || []) {
+      const recordId = task.feishuProductRecord?.recordId;
+      const matches = task.taskId === options.taskId.trim() || (task.sourceImagePath && path.resolve(task.sourceImagePath) === source);
+      if (matches && recordId !== undefined && recordId !== options.expectedRecordId) {
+        throw new Error("Resume Feishu record ID mismatch with the locked source image.");
+      }
+    }
+  }
+}
+
 export function recoverArtifactsFromWordFiles(options: {
   runtimeDir: string;
   taskId: string;
   feishuProductDataFile?: string;
   sourceImagePath?: string;
+  lockedBatchFingerprint?: string;
+  expectedRecordId?: string;
+  sourceCorrection?: FeishuSourceCorrection;
 }): {
   sellingPointArtifact: SellingPointArtifact;
   scenePlanArtifact: ScenePlanArtifact;
   feishuProductRecord?: FeishuProductRecord;
 } {
-  const candidateDirs = [path.join(options.runtimeDir, "tasks", options.taskId, "poster-word-files")];
-  const wordDir = candidateDirs.find((dir) => fs.existsSync(dir) && fs.readdirSync(dir).some((name) => /^主图提示词\d{2}\.docx$/i.test(name)));
-  if (!wordDir) {
-    throw new Error(
-      `Resume requires saved Word prompt files, but none were found in: ${candidateDirs.join(" | ")}`
-    );
+  if (!options.feishuProductDataFile || !options.sourceImagePath || !options.lockedBatchFingerprint) {
+    throw new Error("Prompt resume requires the locked Feishu product cache, image, and batch.");
   }
-  const wordFiles = fs
-    .readdirSync(wordDir)
-    .filter((name) => /^主图提示词\d{2}\.docx$/i.test(name))
-    .sort((a, b) => a.localeCompare(b, "zh-CN"))
-    .map((name) => path.join(wordDir, name));
-
-  const paragraphs = readSimpleWordDocument(wordFiles[0]);
-  if (paragraphs.length !== 2) {
-    throw new Error(`Word prompt file did not contain enough paragraphs: ${wordFiles[0]}`);
-  }
-
-  const feishuRuntimeRecord =
-    options.feishuProductDataFile && options.sourceImagePath
-      ? loadFeishuProductRuntimeRecord({
-          productDataFile: options.feishuProductDataFile,
-          sourceImagePath: options.sourceImagePath,
-          runtimeDir: options.runtimeDir,
-          taskId: options.taskId
-        })
-      : null;
-  if (!feishuRuntimeRecord) {
-    throw new Error("Selling points must come from Feishu product data. feishuProductDataFile is required for resume.");
-  }
-  const expectedPromptCount = getProductCategoryPlan(feishuRuntimeRecord.record.productCategory).promptCount;
-  if (wordFiles.length < expectedPromptCount) {
-    throw new Error(`Expected ${expectedPromptCount} Word prompt files in ${wordDir}, got ${wordFiles.length}.`);
-  }
-
-  const prompts = wordFiles.map((file) => {
-    const parts = readSimpleWordDocument(file);
-    if (parts.length !== 2 || !parts[1]?.trim()) {
-      throw new Error(`Word prompt file did not contain one bounded local-Qwen scene paragraph: ${file}`);
-    }
-    return parts[1].trim();
+  const { record, sellingPointArtifact } = loadFeishuProductRuntimeRecord({
+    ...options,
+    productDataFile: options.feishuProductDataFile,
+    sourceImagePath: options.sourceImagePath
   });
-
-  const sellingPointArtifact: SellingPointArtifact = feishuRuntimeRecord.sellingPointArtifact;
-  const sellingPointDigest = digestMainImagePromptSource(sellingPointArtifact.sellingPointText);
-  const artifactFile = path.join(options.runtimeDir, "tasks", options.taskId, "qwen-scene-plan.json");
-  if (!fs.existsSync(artifactFile)) {
-    throw new Error(`Resume requires a versioned local-Qwen scene-plan artifact: ${artifactFile}`);
-  }
-  const savedScenePlan = JSON.parse(fs.readFileSync(artifactFile, "utf8")) as {
-    caseId?: string;
-    plannerModel?: string;
-    plannerVersion?: string;
-    sellingPointDigest?: string;
-    prompts?: string[];
-    generatedAt?: string;
-    simulated?: boolean;
-  };
-  if (JSON.stringify(savedScenePlan.prompts) !== JSON.stringify(prompts)) {
-    throw new Error("Saved local-Qwen scene-plan artifact does not match the five Word scene paragraphs.");
-  }
-  validateScenePlanArtifact({
-    prompts,
-    promptCount: expectedPromptCount,
-    plannerModel: savedScenePlan.plannerModel,
-    plannerVersion: savedScenePlan.plannerVersion,
-    sellingPointDigest: savedScenePlan.sellingPointDigest,
-    expectedSellingPointDigest: sellingPointDigest
+  const scenePlanArtifact = resolveFeishuImagePromptArtifact({
+    runtimeDir: options.runtimeDir,
+    taskId: options.taskId,
+    batchFingerprint: options.lockedBatchFingerprint,
+    record,
+    create: false
   });
-
-  const scenePlanArtifact: ScenePlanArtifact = {
-    artifactFile,
-    promptFile: existingOrFallback(path.join(options.runtimeDir, "tasks", options.taskId, "qwen-scene-planner-prompt.txt")),
-    rawFile: existingOrFallback(path.join(options.runtimeDir, "tasks", options.taskId, "qwen-scene-raw.json")),
-    extractedFile: existingOrFallback(path.join(options.runtimeDir, "tasks", options.taskId, "qwen-scene-extracted.txt")),
-    prompts,
-    wordFiles,
-    caseId: savedScenePlan.caseId,
-    plannerModel: savedScenePlan.plannerModel || LOCAL_QWEN_SCENE_MODEL,
-    plannerVersion: savedScenePlan.plannerVersion || LOCAL_QWEN_SCENE_PLANNER_VERSION,
-    generatedAt: savedScenePlan.generatedAt,
-    sellingPointDigest,
-    simulated: Boolean(savedScenePlan.simulated)
-  };
-
-  return {
-    sellingPointArtifact,
-    scenePlanArtifact,
-    feishuProductRecord: feishuRuntimeRecord.record
-  };
+  return { sellingPointArtifact, scenePlanArtifact, feishuProductRecord: record };
 }
 
 export function recoverDistributedFoldersFromShopRoot(options: {

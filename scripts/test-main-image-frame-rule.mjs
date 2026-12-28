@@ -156,10 +156,3 @@ assert.doesNotMatch(assetsSource, /additionalReferenceImagePaths/);
 assert.match(assetsSource, /prepareMainImageFrameLayoutReference/);
 assert.match(assetsSource, /const providerSourceImagePath = protectedFrameFile/);
 assert.match(assetsSource, /ensureSquareMainImageFile[\s\S]*ensureMainImageFrameApplied\(result\.file, protectedFrameFile\)/);
-
-const qualityTestSource = fs.readFileSync("src/cli/main-image-quality-test.ts", "utf8");
-assert.match(qualityTestSource, /expectedImageCount: 1/);
-assert.match(qualityTestSource, /referenceImageCount: 1/);
-assert.match(qualityTestSource, /prepareMainImageFrameLayoutReference/);
-assert.match(qualityTestSource, /publishAllowed: false/);
-assert.doesNotMatch(qualityTestSource, /publishDistributedProducts|publish-from-spu|auto-listing:hermes-continue/);

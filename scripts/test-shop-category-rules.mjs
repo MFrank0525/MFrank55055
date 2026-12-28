@@ -77,17 +77,17 @@ assert.doesNotMatch(
 );
 
 assert.deepEqual(getProductCategoryPlan("医疗器械").shopCodes, allShopCodes);
-assert.equal(getProductCategoryPlan("医疗器械").promptCount, 5);
+assert.equal(getProductCategoryPlan("医疗器械").promptCount, 20);
 assert.equal(getProductCategoryPlan("医疗器械").titleCount, 20);
 assert.equal(getProductCategoryPlan("医疗器械").imagesPerShop, 1);
 
 assert.deepEqual(getProductCategoryPlan("保健食品").shopCodes, allShopCodes);
-assert.equal(getProductCategoryPlan("保健食品").promptCount, 5);
+assert.equal(getProductCategoryPlan("保健食品").promptCount, 20);
 assert.equal(getProductCategoryPlan("保健食品").titleCount, 20);
 assert.equal(getProductCategoryPlan("保健食品").imagesPerShop, 1);
 
 assert.deepEqual(getProductCategoryPlan("非处方药").shopCodes, allShopCodes.slice(0, 5));
-assert.equal(getProductCategoryPlan("非处方药").promptCount, 5);
+assert.equal(getProductCategoryPlan("非处方药").promptCount, 20);
 assert.equal(getProductCategoryPlan("非处方药").titleCount, 20);
 assert.equal(getProductCategoryPlan("非处方药").imagesPerShop, 4);
 

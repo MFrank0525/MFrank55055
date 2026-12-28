@@ -4,7 +4,13 @@ import { runRepresentativeSimulation } from "./run-representative-auto-listing-s
 const evidence = await runRepresentativeSimulation();
 assert.equal(evidence.result.ok, true);
 assert.equal(evidence.result.tasks.length, 1);
-assert.equal(evidence.result.tasks[0].status, "done");
+const [task] = evidence.result.tasks;
+assert.equal(task.status, "done");
+assert.equal(new Set(task.scenePlanArtifact.prompts.map((prompt) => prompt.scenePrompt)).size, 20);
+assert.deepEqual(task.mainImageArtifact.generatedFiles.map((file) => file.promptIndex),
+  Array.from({ length: 20 }, (_, index) => index + 1));
+assert.equal(new Set(task.publishArtifact.results.map((result) => result.targetKey)).size, 20);
+assert.ok(task.publishArtifact.results.every((result) => result.status.startsWith("simulated")));
 assert.equal(evidence.result.tasks[0].mainImageArtifact.generatedFiles.length, 20);
 assert.equal(evidence.result.tasks[0].titleSheetArtifact.generatedFiles.length, 20);
 assert.equal(evidence.result.tasks[0].shopDistributionArtifact.distributedFolders.length, 20);

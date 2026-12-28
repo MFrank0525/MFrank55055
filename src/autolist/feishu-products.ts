@@ -3,6 +3,7 @@ import path from "node:path";
 import { sanitizeFeishuProductRecord } from "../feishu/product-records.js";
 import { validateFeishuProductPayload } from "../feishu/cache-contract.js";
 import type { FeishuProductRecord } from "../feishu/types.js";
+import { buildFeishuBatchFingerprint } from "./feishu-batch-rules.js";
 import { applyVerifiedFeishuSourceCorrection, type FeishuSourceCorrection } from "./feishu-source-correction-rules.js";
 import { buildFeishuSellingPointText } from "./selling-point-rules.js";
 import type { SellingPointArtifact } from "./types.js";
@@ -193,6 +194,22 @@ function matchRecordByImage(records: FeishuProductRecord[], imagePath: string): 
   return records.length === 1 ? records[0] : null;
 }
 
+export function resolveLockedFeishuRecord(records: FeishuProductRecord[], sourceImagePath: string): FeishuProductRecord {
+  assertUniqueWhiteBackgroundLocalFiles(records);
+  const source = path.resolve(sourceImagePath);
+  const matches = records.flatMap(record =>
+    attachmentLocalFiles(record).filter(file => file === source).map(() => record)
+  );
+  if (matches.length !== 1) {
+    throw new Error("Locked Feishu batch requires exactly one matching white background image path.");
+  }
+  const record = matches[0];
+  if (!record.recordId?.trim() || records.filter(row => row.recordId === record.recordId).length !== 1) {
+    throw new Error("Locked Feishu batch requires a unique product record ID.");
+  }
+  return record;
+}
+
 export function loadFeishuProductRuntimeRecord(options: {
   productDataFile: string;
   sourceImagePath: string;
@@ -200,13 +217,26 @@ export function loadFeishuProductRuntimeRecord(options: {
   taskId: string;
   sourceCorrection?: FeishuSourceCorrection;
   lockedBatchFingerprint?: string;
+  expectedRecordId?: string;
 }): FeishuProductRuntimeRecord {
   const records = readPayload(options.productDataFile);
   if (records.length === 0) {
     throw new Error(`Feishu product data file had no records: ${path.resolve(options.productDataFile)}`);
   }
-  assertUniqueWhiteBackgroundLocalFiles(records);
-  const matchedRecord = matchRecordByImage(records, options.sourceImagePath);
+  let matchedRecord: FeishuProductRecord | null;
+  if (options.lockedBatchFingerprint !== undefined) {
+    // Verify the original cache before applying any approved field correction.
+    if (buildFeishuBatchFingerprint(records) !== options.lockedBatchFingerprint) {
+      throw new Error("Locked Feishu batch fingerprint mismatch.");
+    }
+    matchedRecord = resolveLockedFeishuRecord(records, options.sourceImagePath);
+    if (options.expectedRecordId !== undefined && matchedRecord.recordId !== options.expectedRecordId) {
+      throw new Error("Locked Feishu record ID mismatch for the source image.");
+    }
+  } else {
+    assertUniqueWhiteBackgroundLocalFiles(records);
+    matchedRecord = matchRecordByImage(records, options.sourceImagePath);
+  }
   const record = matchedRecord && options.sourceCorrection
     ? applyVerifiedFeishuSourceCorrection(matchedRecord, options.sourceCorrection, options.lockedBatchFingerprint || "") as FeishuProductRecord
     : matchedRecord;

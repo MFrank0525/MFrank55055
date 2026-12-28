@@ -13,7 +13,7 @@ export interface ResumeTaskLike {
   };
   scenePlanArtifact?: {
     wordFiles?: string[];
-    prompts?: string[];
+    prompts?: unknown[];
   };
   generatedProductFolders?: string[];
   shopDistributionArtifact?: {

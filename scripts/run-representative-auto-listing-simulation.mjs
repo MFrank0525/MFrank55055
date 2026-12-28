@@ -80,7 +80,7 @@ export async function runRepresentativeSimulation() {
       pauseSignalFile: path.join(root, "data", "auto-listing", "pause.requested"),
       archiveMainImageDir: path.join(root, "archive"),
       imageGenerationProvider: "openai-compatible",
-      mainImageExpectedCount: 4,
+      mainImageExpectedCount: 1,
       mainImageCountStrategy: "require_exact",
       titleCount: 20,
       maxImagesPerRun: 1,

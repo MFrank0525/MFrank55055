@@ -572,7 +572,6 @@ export function resolvePaidImageFixedSlotRecovery(input: {
   audit: Array<{ state?: string; at?: string; reason?: string }>;
   recordedPromptDigest: string;
   policyCompatiblePromptDigest: string;
-  feishuPromptRevisionVerified?: boolean;
   nowMs: number;
 }): {
   action: "retry_fixed_slot_now" | "defer_to_supervisor" | "bubble";
@@ -601,16 +600,7 @@ export function resolvePaidImageFixedSlotRecovery(input: {
     };
   }
   if (isPaidImagePolicyCompatibilityReason(failureReason) && !unsafeReplay) {
-    const promptChangedByVerifiedFeishuRevision =
-      input.feishuPromptRevisionVerified === true &&
-      Boolean(input.recordedPromptDigest) &&
-      Boolean(input.policyCompatiblePromptDigest) &&
-      input.recordedPromptDigest !== input.policyCompatiblePromptDigest;
-    return {
-      action: promptChangedByVerifiedFeishuRevision ? "retry_fixed_slot_now" : "bubble",
-      usePolicyCompatiblePrompt: false,
-      deferMs: 0
-    };
+    return { action: "bubble", usePolicyCompatiblePrompt: false, deferMs: 0 };
   }
   const explicitServiceAvailability = isAcceptedPaidImageTaskServiceAvailabilityReason(failureReason);
   if (explicitServiceAvailability && !unsafeReplay) {

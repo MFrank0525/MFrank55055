@@ -1,5 +1,4 @@
-import { foreground } from "../autolist/scene-priority-action.js";
-import { library } from "../autolist/scene-learning.js";
+import { MAIN_IMAGE_PROMPT_COUNT, MAIN_IMAGES_PER_PROMPT } from "../autolist/feishu-image-prompt-rules.js";
 import { findOriginalPaidImageRun } from "./auto-listing-paid-resume.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -410,24 +409,23 @@ function inferResumeStartStepFromRuntimeFiles(
   runtimeDir: string,
   fallback: ReturnType<typeof inferResumeStartStepForTask>
 ): ReturnType<typeof inferResumeStartStepForTask> {
-  const hasIncompleteMainImageRound = Boolean(
-    task.taskId && hasIncompleteFixedMainImageRoundFiles({
-      runtimeDir,
-      taskId: task.taskId,
-      expectedImagesPerRound: 4
-    })
-  );
-  if (!task.taskId) {
-    return fallback;
-  }
+  if (!task.taskId) return fallback;
+
   const taskDir = path.join(runtimeDir, "tasks", task.taskId);
+  const hasWordPromptFiles = fs.existsSync(path.join(taskDir, "feishu-image-prompts.json"));
+  const hasIncompleteMainImageRound = hasIncompleteFixedMainImageRoundFiles({
+    runtimeDir,
+    taskId: task.taskId,
+    expectedImagesPerRound: MAIN_IMAGES_PER_PROMPT,
+    expectedPromptCount: hasWordPromptFiles ? MAIN_IMAGE_PROMPT_COUNT : undefined
+  });
   const files = listFilesRecursive(taskDir);
   return resolveResumeStartStepFromRuntimeEvidence({
     fallback,
     hasIncompleteMainImageRound,
     hasStagedImage: files.some((file) => file.includes(`${path.sep}staged${path.sep}`) && /\.(png|jpe?g|webp)$/i.test(file)),
     hasGeneratedRawImage: files.some((file) => file.includes(`${path.sep}openai-compatible${path.sep}raw${path.sep}`) && /^generated-\d+/i.test(path.basename(file))),
-    hasWordPromptFiles: files.some((file) => file.includes(`${path.sep}poster-word-files${path.sep}`) && file.toLowerCase().endsWith(".docx")),
+    hasWordPromptFiles,
     hasSellingPointFile: files.some((file) => path.basename(file) === "selling-points.txt")
   });
 }
@@ -1125,12 +1123,12 @@ async function main(): Promise<void> {
   const text = rest.includes("--text");
   if (command === "start-new" || command === "start") {
     if (rest.includes("--dry-run")) await start("start_new_batch", true, text);
-    else await foreground(library, () => start("start_new_batch", false, text));
+    else await start("start_new_batch", false, text);
     return;
   }
   if (command === "continue") {
     if (rest.includes("--dry-run")) await start("continue_current_batch", true, text);
-    else await foreground(library, () => start("continue_current_batch", false, text));
+    else await start("continue_current_batch", false, text);
     return;
   }
   if (command === "status") {

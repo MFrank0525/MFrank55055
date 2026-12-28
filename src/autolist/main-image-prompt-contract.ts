@@ -26,7 +26,7 @@ export function buildMainImageVariablePrompt(input: {
   return [
     "【已审核产品文案｜随产品变化】",
     sellingPointText,
-    "【当前轮产品场景｜随产品和轮次变化】",
+    "【飞书主图场景｜本图】",
     scenePromptText
   ].join("\n");
 }

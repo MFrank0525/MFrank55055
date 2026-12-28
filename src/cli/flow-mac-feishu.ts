@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { summarizeFeishuBatchProgress } from "../autolist/audit-rules.js";
 import { shouldRefreshFeishuAssetsBeforeFullFlow } from "../autolist/batch-continuation-rules.js";
-import { validateFeishuPosterPromptBatch } from "../autolist/qwen-scene-planner.js";
 import { buildFeishuBatchFingerprint, buildFeishuBatchIdentityFingerprint } from "../autolist/feishu-batch-rules.js";
 import { readProcessedImages } from "../autolist/file-batch.js";
 import { loadFeishuProductRecords } from "../autolist/feishu-products.js";
@@ -151,11 +150,8 @@ function assertFeishuPosterPromptsReady(jobFile: string): void {
   if (!fs.existsSync(feishuProductDataFile)) {
     return;
   }
-  const validation = validateFeishuPosterPromptBatch(loadFeishuProductRecords(feishuProductDataFile));
-  if (!validation.ok) {
-    throw new Error(validation.summary);
-  }
-  console.log(validation.summary);
+  const records = loadFeishuProductRecords(feishuProductDataFile);
+  console.log(`Validated Feishu picture-prompt candidates for ${records.length} record(s).`);
 }
 
 function isOnlineFeishuSameBatch(jobFile: string, configFile: string, feishuEnv: NodeJS.ProcessEnv): boolean {

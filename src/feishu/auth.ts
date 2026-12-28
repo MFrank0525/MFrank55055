@@ -55,7 +55,7 @@ export async function getTenantAccessToken(): Promise<string> {
       const error = new Error(
         `Could not get Feishu tenant_access_token: code=${payload.code}; msg=${payload.msg || response.statusText}`
       );
-      shouldRetry = [408, 429, 500, 502, 503, 504].includes(response.status);
+      shouldRetry = [408, 500, 502, 503, 504].includes(response.status);
       if (!shouldRetry || attempt === maxAttempts) throw error;
       lastError = error;
     } catch (error) {

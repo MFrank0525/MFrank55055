@@ -78,7 +78,7 @@ assert.equal(
   "The provider's exact Chinese 防护准则 rejection must enter one fixed-slot policy-compatible retry"
 );
 assert.doesNotMatch(source, /buildPolicyCompatibleImageEditPrompt|内容策略兼容降级提示词模板/,
-  "Provider policy rejection must never replace the fixed Feishu/本地千问 prompt structure with a neutral fallback");
+  "Provider policy rejection must never replace the fixed locked Feishu prompt structure with a neutral fallback");
 
 assert.doesNotMatch(
   source,
@@ -467,11 +467,10 @@ assert.deepEqual(
     ],
     recordedPromptDigest: "original-digest",
     policyCompatiblePromptDigest: "policy-digest",
-    feishuPromptRevisionVerified: true,
     nowMs: Date.parse("2026-09-18T11:16:20.000Z")
   }),
-  { action: "retry_fixed_slot_now", usePolicyCompatiblePrompt: false, deferMs: 0 },
-  "A provider policy rejection may retry only with a verified changed Feishu source and freshly regenerated本地千问prompt"
+  { action: "bubble", usePolicyCompatiblePrompt: false, deferMs: 0 },
+  "A provider policy rejection must stop even if the proposed prompt digest changes"
 );
 assert.deepEqual(
   resolvePaidImageFixedSlotRecovery({
@@ -789,7 +788,7 @@ assert.match(
   "ceiling failure must preserve final queued/pending provider evidence"
 );
 assert.match(source, /feishu_source_reselection_required/,
-  "An unchanged provider-policy rejection must stop for Feishu source reselection and本地千问regeneration");
+  "An unchanged provider-policy rejection must stop for review of the locked Feishu source");
 assert.match(
   source,
   /defer_to_supervisor[\s\S]*paid image provider circuit open for slot \$\{ledgerSlot\}; retry after \$\{recovery\.deferMs\}ms/s,
@@ -894,26 +893,8 @@ assert.match(
   "new before-POST circuit failures must be persisted as replayable instead of contradictory non_replayable records"
 );
 assert.match(source, /!persistedReplayable[\s\S]*isUnsafePaidImageReplayReason\(failedRetryReason\)/);
-assert.match(
-  imageGenerationRulesSource,
-  /isPaidImagePolicyCompatibilityReason\(reason: string\)[\s\S]*内容政策[\s\S]*promptChangedByVerifiedFeishuRevision[\s\S]*retry_fixed_slot_now/,
-  "Chinese content-policy task failures must require a verified changed Feishu source revision"
-);
-assert.doesNotMatch(
-  source,
-  /policyCompatiblePromptText|request-" \+ paddedImageIndex \+ "-policy-retry\.json"/,
-  "videos-base64 must not synthesize or persist a neutral policy fallback prompt"
-);
-assert.match(
-  source,
-  /allowFailedAfterAcceptanceDigestChange\s*=[\s\S]*isPaidImagePolicyCompatibilityReason\(failedAfterAcceptanceReason\)[\s\S]*feishuPromptRevisionVerified[\s\S]*promptDigest/,
-  "Only explicit content-policy failure plus verified Feishu/本地千问 revision may authorize a digest switch"
-);
-assert.doesNotMatch(
-  source.match(/const allowFailedAfterAcceptanceDigestChange\s*=[\s\S]*?;\n/)?.[0] || "",
-  /fixedSlotRecovery\.usePolicyCompatiblePrompt/,
-  "Generic provider timeouts must never authorize a request or prompt digest change"
-);
+assert.match(imageGenerationRulesSource, /isPaidImagePolicyCompatibilityReason\(failureReason\).*\{[\s\S]*?action: "bubble"/);
+assert.doesNotMatch(source, /policyCompatiblePromptText|allowFailedAfterAcceptanceDigestChange|feishuPromptRevisionVerified/);
 assert.match(source, /submitSlots/);
 assert.match(source, /roundStartImageIndex \+ missingLocalIndexes\[itemIndex\] - 1/);
 assert.match(source, /sendRequest\(requestBody, "application\/json", videosBase64SubmitTimeoutMs\)/);
@@ -1036,10 +1017,10 @@ assert.match(
   /权限.*余额.*计费.*不得自动重提/s,
   "Unsafe paid-image failures must never authorize automatic replay"
 );
-assert.match(ruleDoc, /内容策略.*飞书.*主图主标题.*主图副标题.*主图卖点.*本地千问/s);
-assert.match(ruleDoc, /内容策略\/安全策略.*failed_after_acceptance.*飞书源修订.*本地千问.*requestDigest.*promptDigest/s);
-assert.match(ruleDoc, /普通供应商失败.*不得改变 digest/s);
-assert.match(ruleDoc, /禁止.*内容策略兼容降级提示词.*新旧.*本地千问.*混用/s);
+assert.match(ruleDoc, /中转站明确拒绝内容策略时，保留飞书原文/);
+assert.match(ruleDoc, /同一固定槽位始终绑定原飞书提示词摘要/);
+assert.match(ruleDoc, /普通超时不得切换提示词/);
+assert.match(ruleDoc, /明确的内容策略拒绝保留原槽位、提示词及拒绝证据/);
 
 assert.equal(providerExplicitlyProvesNoPaidTaskAccepted(422, "validation failed"), true);
 assert.equal(providerExplicitlyProvesNoPaidTaskAccepted(401, "unauthorized"), true);
@@ -1315,7 +1296,7 @@ const unsafeRestartConfig = {
 };
 const unsafeRestartPromptParagraphs = [
   "selling points",
-  "地点类别：office。本地千问 prompt"
+  "安静办公室，桌面展示商品。"
 ];
 fs.writeFileSync(unsafeRestartSourceImage, "source-image-bytes");
 fs.writeFileSync(
@@ -1330,7 +1311,7 @@ for (const shop of getShopSpecs()) {
 // A late invalid scene must fail before even the first paid request.
 {
   const badWord = path.join(unsafeRestartRoot, "invalid-last.docx");
-  writeSimpleWordDocument(badWord, ["selling points", "missing location"]);
+  writeSimpleWordDocument(badWord, ["selling points", "画幅为3:4竖版"]);
   const before = globalThis.fetch;
   let calls = 0;
   try {
@@ -1339,13 +1320,13 @@ for (const shop of getShopSpecs()) {
       runtimeDir: path.join(unsafeRestartRoot, "late-invalid"), taskId: "plan-test",
       shopRootDir: unsafeRestartShopRoot, sourceImagePath: unsafeRestartSourceImage,
       sellingPointText: "test product", brandedGenericName: "test product",
-      wordFiles: [...Array(4).fill(unsafeRestartPromptFile), badWord],
+      wordFiles: [...Array(19).fill(unsafeRestartPromptFile), badWord],
       imageGenerationProvider: "openai-compatible", imageGenerationConfigFile: unsafeRestartConfigFile,
-      mainImageExpectedCount: 4, mainImageCountStrategy: "exact", promptCount: 5,
+      mainImageExpectedCount: 1, mainImageCountStrategy: "require_exact", promptCount: 20,
       shopCodes: getShopSpecs().map(shop => shop.shopCode), imagesPerShop: 1,
       feishuRecordId: "plan-record", feishuBatchFingerprint: "plan-batch",
       paidImageSubmissionLedgerDir: unsafeRestartLedgerRoot, simulateOnly: false
-    }), /exactly one scene location concept/);
+    }), /non-square aspect directive/);
     assert.equal(calls, 0);
   } finally {
     globalThis.fetch = before;
@@ -1390,7 +1371,7 @@ assert.match(
 );
 assert.throws(
   () => buildImageEditPromptFromWord({
-    paragraphs: ["请生成3:4竖版主图", "本地千问 prompt"],
+    paragraphs: ["请生成3:4竖版主图", "飞书场景原文"],
     promptWordFile: "copied-from-content-posting.docx"
   }),
   /non-square aspect directive/,
@@ -1943,12 +1924,19 @@ const policyRestartLedger = initializePaidImageProductLedger({
   providerIdentity: unsafeRestartLedger.providerIdentity,
   sourceImageDigest: sha256File(unsafeRestartSourceImage)
 });
+const policySlotTwoWord = path.join(unsafeRestartRoot, "policy-slot-2.docx");
+const policySlotTwoParagraphs = ["other selling points", "雨天办公室窗边，桌面展示商品。"];
+writeSimpleWordDocument(policySlotTwoWord, policySlotTwoParagraphs);
+const policySlotTwoPrompt = buildMainImageProductionPrompt({
+  basePromptText: buildImageEditPromptFromWord({paragraphs: policySlotTwoParagraphs, promptWordFile: policySlotTwoWord}),
+  hasFixedFrame: false
+});
 for (const slot of [1, 2]) {
   reservePaidImageSlot({
     productDir: policyRestartLedger.productDir,
     slot,
-    requestDigest: sha256Text(unsafeRestartRequestBody),
-    promptDigest: sha256Text(unsafeRestartPromptText),
+    requestDigest: sha256Text(slot === 1 ? unsafeRestartRequestBody : JSON.stringify({ ...JSON.parse(unsafeRestartRequestBody), prompt: policySlotTwoPrompt })),
+    promptDigest: sha256Text(slot === 1 ? unsafeRestartPromptText : policySlotTwoPrompt),
     owner: { runId: "policy-first-process", taskId: "image-001" }
   });
   recordPaidImageSubmitted({
@@ -1989,12 +1977,12 @@ try {
       sourceImagePath: unsafeRestartSourceImage,
       sellingPointText: "test product",
       brandedGenericName: "test product",
-      wordFiles: [unsafeRestartPromptFile],
+      wordFiles: [unsafeRestartPromptFile, policySlotTwoWord],
       imageGenerationProvider: "openai-compatible",
       imageGenerationConfigFile: unsafeRestartConfigFile,
-      mainImageExpectedCount: 2,
+      mainImageExpectedCount: 1,
       mainImageCountStrategy: "exact",
-      promptCount: 1,
+      promptCount: 2,
       shopCodes: ["01"],
       imagesPerShop: 2,
       feishuRecordId: "policy-restart-record",
@@ -2011,69 +1999,7 @@ assert.equal(policyPreAcceptanceFailureCalls, 0, "an unchanged policy-rejected p
 assert.equal(
   JSON.parse(fs.readFileSync(path.join(policyRestartLedger.productDir, "slots", "02.json"), "utf8")).state,
   "failed_after_acceptance",
-  "the rejected slot must remain blocked until Feishu source and本地千问are regenerated"
-);
-const revisedPolicyPromptFile = path.join(unsafeRestartRoot, "prompt-feishu-revision.docx");
-writeSimpleWordDocument(revisedPolicyPromptFile, [
-  "突出放大的有设计感的艺术字：新主标题，尺寸略小一些的有设计感的艺术字：新副标题，官方正品，新卖点一，新卖点二，新卖点三，新卖点四，新卖点五，图示产品的使用步骤，突出产品使用部位。",
-  "地点类别：office。与新产品卖点绑定的新本地千问提示词，明亮电商场景，产品主体放大"
-]);
-let policyRestartSubmitCalls = 0;
-globalThis.fetch = async (url, init) => {
-  if (init?.method === "POST") {
-    policyRestartSubmitCalls += 1;
-    return new Response(JSON.stringify({ id: "policy-retry-task-2" }), {
-      status: 200,
-      headers: { "content-type": "application/json" }
-    });
-  }
-  if (String(url).endsWith("/policy-retry-task-2")) {
-    return new Response(JSON.stringify({
-      id: "policy-retry-task-2",
-      status: "completed",
-      result_url: "https://provider.example/policy-retry-result.png"
-    }), { status: 200, headers: { "content-type": "application/json" } });
-  }
-  if (String(url) === "https://provider.example/policy-retry-result.png") {
-    return new Response(fs.readFileSync(completedPng), { status: 200, headers: { "content-type": "image/png" } });
-  }
-  throw new Error(`unexpected policy restart transport: ${url}`);
-};
-try {
-  await generateMainImageAssets({
-    runtimeDir: path.join(unsafeRestartRoot, "policy-second-process-runtime"),
-    taskId: "image-001",
-    shopRootDir: unsafeRestartShopRoot,
-    sourceImagePath: unsafeRestartSourceImage,
-    sellingPointText: "test product",
-    brandedGenericName: "test product",
-    wordFiles: [revisedPolicyPromptFile],
-    feishuPromptRevisionVerified: true,
-    imageGenerationProvider: "openai-compatible",
-    imageGenerationConfigFile: unsafeRestartConfigFile,
-    mainImageExpectedCount: 2,
-    mainImageCountStrategy: "exact",
-    promptCount: 1,
-    shopCodes: ["01"],
-    imagesPerShop: 2,
-    feishuRecordId: "policy-restart-record",
-    feishuBatchFingerprint: "policy-restart-batch",
-    paidImageSubmissionLedgerDir: policyRestartLedgerRoot,
-    simulateOnly: false
-  });
-} finally {
-  globalThis.fetch = originalFetch;
-}
-assert.equal(policyRestartSubmitCalls, 1, "restart must resubmit exactly the failed content-policy slot");
-assert.equal(
-  fs.readFileSync(completedSlotFile, "utf8"),
-  completedSlotBeforeRestart,
-  "content-policy restart must leave an already completed slot unchanged"
-);
-assert.equal(
-  JSON.parse(fs.readFileSync(path.join(policyRestartLedger.productDir, "slots", "02.json"), "utf8")).state,
-  "completed",
-  "the bounded content-policy retry must complete only its failed fixed slot"
+  "the rejected slot must remain blocked for review of the locked Feishu source"
 );
 
 for (const [reason, expectedUnsafe] of [

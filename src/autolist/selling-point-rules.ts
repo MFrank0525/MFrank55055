@@ -65,7 +65,7 @@ export function formatSelectedMainImageCopyForPrompt(value: string): string {
 }
 
 export function parseMainImageCandidateText(value: string): string[] {
-  const normalized = value.replace(/\r/g, "\n").trim();
+  const normalized = (value || "").replace(/\r/g, "\n").trim();
   if (!normalized) return [];
   const parts = normalized.split(/\n+/).flatMap(line => line
     .replace(/(^|[，,、；;|｜])\s*(?:\d+|[一二三四五六七八九十]+)\s*、(?=[^，,、；;|｜])/g, "$1")

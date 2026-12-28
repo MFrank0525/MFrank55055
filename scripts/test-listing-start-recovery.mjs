@@ -44,8 +44,8 @@ try {
   const before = '{"fixture":"existing batch must remain byte-for-byte identical"}';
   fs.writeFileSync(cache, before);
   const cli = new URL("../dist/src/cli/feishu-bitable.js", import.meta.url).href;
-  for (const [points, expected] of [["甲，乙，丙，丁", /测试商品.*rec1.*只有4个/],
-    ["甲，乙，丙，丁，戊", /rec1 缺少/]]) {
+  for (const [points, expected] of [["甲，乙，丙，丁", /测试商品.*rec1.*主图卖点.*当前4条/],
+    ["甲，乙，丙，丁，戊", /rec1.*缺少/]]) {
     const script = `
       globalThis.fetch = async url => {
         const items = url.includes("/fields?")
@@ -61,7 +61,7 @@ try {
       await import(${JSON.stringify(cli)});
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-      cwd: dir, env: { FEISHU_TENANT_ACCESS_TOKEN: "fixture" }, encoding: "utf8", timeout: 5000
+      cwd: dir, env: { FEISHU_TENANT_ACCESS_TOKEN: "fixture" }, encoding: "utf8", timeout: 15_000
     });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, expected);

@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { FeishuBitableConfig, FeishuBitableField, FeishuBitableTable } from "./types.js";
 
 interface FeishuApiResponse<T> {
@@ -69,9 +70,11 @@ function redactFeishuPath(path: string): string {
 async function requestFeishu<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const maxAttempts = method === "GET" ? 5 : 1;
+  const readTableData = method === "GET" || path.includes("/records/search");
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let shouldRetry = true;
+    if (readTableData) await sleep(randomInt(3000, 5001));
     try {
       const response = await fetch(`https://open.feishu.cn/open-apis${path}`, {
         ...init,
@@ -86,7 +89,7 @@ async function requestFeishu<T>(token: string, path: string, init: RequestInit =
       const error = new Error(
         `Feishu API failed: ${redactFeishuPath(path)}; code=${payload.code}; msg=${payload.msg || response.statusText}`
       );
-      shouldRetry = [408, 429, 500, 502, 503, 504].includes(response.status);
+      shouldRetry = [408, 500, 502, 503, 504].includes(response.status);
       if (!shouldRetry || attempt === maxAttempts) throw error;
       lastError = error;
     } catch (error) {
@@ -108,6 +111,7 @@ export async function downloadFeishuMedia(token: string, fileToken: string, down
   }
   let lastError = "";
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await sleep(randomInt(3000, 5001));
     try {
       const response = await fetch(targetUrl, {
         headers: {
@@ -118,7 +122,7 @@ export async function downloadFeishuMedia(token: string, fileToken: string, down
         return Buffer.from(await response.arrayBuffer());
       }
       lastError = `status=${response.status} ${response.statusText}`;
-      if (![408, 429, 500, 502, 503, 504].includes(response.status)) {
+      if (![408, 500, 502, 503, 504].includes(response.status)) {
         break;
       }
     } catch (error) {

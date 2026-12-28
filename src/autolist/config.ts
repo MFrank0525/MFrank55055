@@ -1,3 +1,4 @@
+import { MAIN_IMAGES_PER_PROMPT } from "./feishu-image-prompt-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { formatTimestamp } from "../utils/path-names.js";
@@ -28,6 +29,11 @@ function withDefaults(input: AutoListingJobInput): Required<AutoListingJobInput>
     throw new Error(`Invalid endStep: ${endStep}`);
   }
 
+  if ((input.mainImageExpectedCount ?? MAIN_IMAGES_PER_PROMPT) !== MAIN_IMAGES_PER_PROMPT ||
+      (input.mainImageCountStrategy ?? "require_exact") !== "require_exact") {
+    throw new Error("Main-image generation requires exactly one image per Feishu prompt.");
+  }
+
   return {
     feishuImageDir: ensureDirExists(input.feishuImageDir, "Feishu image dir"),
     mainImageWorkDir: ensureDirExists(input.mainImageWorkDir || "", "Main image work dir"),
@@ -43,7 +49,7 @@ function withDefaults(input: AutoListingJobInput): Required<AutoListingJobInput>
     imageGenerationConfigFile: input.imageGenerationConfigFile
       ? ensureDirExists(input.imageGenerationConfigFile, "Image generation config file")
       : "",
-    mainImageExpectedCount: input.mainImageExpectedCount ?? 4,
+    mainImageExpectedCount: MAIN_IMAGES_PER_PROMPT,
     mainImageCountStrategy: input.mainImageCountStrategy || "require_exact",
     runtimeRootDir: path.resolve(input.runtimeRootDir || path.join(process.cwd(), "data", "auto-listing", "runs")),
     paidImageSubmissionLedgerDir: path.resolve(

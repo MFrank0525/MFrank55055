@@ -40,8 +40,10 @@ function clearRuntimeDir(runtimeDir: string, removed: string[]): void {
   if (!fs.existsSync(runtimeDir)) {
     return;
   }
-  for (const entry of fs.readdirSync(runtimeDir)) {
-    safeRemove(path.join(runtimeDir, entry), removed);
+  for (const entry of fs.readdirSync(runtimeDir, { withFileTypes: true })) {
+    // The current run has already written its preflight before cleanup.
+    if (entry.isFile() && entry.name === "preflight.json") continue;
+    safeRemove(path.join(runtimeDir, entry.name), removed);
   }
 }
 

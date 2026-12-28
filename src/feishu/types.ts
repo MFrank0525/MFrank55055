@@ -5,6 +5,7 @@ export interface FeishuBitableFieldMap {
   genericName: string;
   brand: string;
   spu: string;
+  mainImageSceneCandidateText: string;
   mainImageHeadlineCandidateText: string;
   mainImageSubtitleCandidateText: string;
   mainImageSellingPointCandidateText: string;
@@ -71,6 +72,7 @@ export interface FeishuProductRecord {
   brand: string;
   spu: string;
   sellingPointText: string;
+  mainImageSceneCandidateText: string;
   mainImageHeadlineCandidateText: string;
   mainImageSubtitleCandidateText: string;
   mainImageSellingPointCandidateText: string;

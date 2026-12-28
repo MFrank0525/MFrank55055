@@ -1,11 +1,7 @@
-import { foreground } from "./scene-priority-action.js";
-import { library } from "./scene-learning.js";
-import { sha256File } from "./paid-image-submission-ledger.js";
+import { resolveFeishuImagePromptArtifact } from "./feishu-image-prompt-artifact.js";
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDecodedImageFile } from "../utils/image-integrity.js";
-import { generatePosterScenesWithLocalQwen, validateScenePlanArtifact } from "./qwen-scene-planner.js";
-import { writeScenePromptWordFiles } from "./scene-word-docs.js";
 import { generateMainImageAssets } from "./main-image-assets.js";
 import {
   recoverMainImageArtifactForPublish,
@@ -15,10 +11,10 @@ import { archiveUnwatermarkedMainImages, resolveArchiveProductName } from "./arc
 import { appendProcessedImages, readProcessedImages } from "./file-batch.js";
 import { auditMainImageGeneration, auditPublishMainImageSubset, collectFeishuProductAssetFiles, summarizeFeishuBatchProgress } from "./audit-rules.js";
 import { buildFeishuBatchFingerprint } from "./feishu-batch-rules.js";
-import { commitMainImageCopySelectionsForBatch } from "./main-image-copy-selection-history.js";
 import {
   loadFeishuProductRecords,
   loadFeishuProductRuntimeRecord,
+  resolveLockedFeishuRecord,
   resolvePendingFeishuProductSourceImagesFromRecords
 } from "./feishu-products.js";
 import { getProductCategoryPlan } from "./product-category.js";
@@ -30,7 +26,7 @@ import { readOperationManual } from "./operation-manual.js";
 import { prepareTestRunOutputs } from "./prepare-test-run.js";
 import { mergePublishArtifactWithSafeManifest, publishDistributedProducts, selectLatestBlockingPublishResult } from "./publish.js";
 import { attachQualificationFiles } from "./qualifications.js";
-import { recoverArtifactsFromWordFiles, recoverDistributedFoldersFromShopRoot } from "./resume.js";
+import { assertResumeFeishuRecordId, recoverArtifactsFromWordFiles, recoverDistributedFoldersFromShopRoot } from "./resume.js";
 import { distributeProductFoldersToShops } from "./shop-distribution.js";
 import { assertTitleDistributionTargets, distributeTitleSheets, generateTitleSheets } from "./title-sheets.js";
 import { resolveAutoListingJob } from "./config.js";
@@ -59,11 +55,7 @@ import {
 import { normalizeAutoListingStep } from "./types.js";
 import { completedProductEvidenceRoot, saveCompletedProductEvidence } from "./completion-evidence.js";
 import { applyVerifiedFeishuSourceCorrection, type FeishuSourceCorrection } from "./feishu-source-correction-rules.js";
-import {
-  createMainImagePromptRevision,
-  digestMainImagePromptSource,
-  selectNextFeishuMainImageSellingPointText
-} from "./main-image-prompt-revision-rules.js";
+
 
 interface ManualReadRecord {
   step: string;
@@ -272,7 +264,8 @@ async function executeTaskChain(
   pauseSignalFile: string,
   paidImageSubmissionLedgerDir: string,
   simulateOnly: boolean,
-  feishuBatchFingerprint: string | undefined,
+  feishuBatchFingerprint: string,
+  expectedRecordId: string,
   resumeProductFolderNames: string[],
   productListPreflightMode: ProductListPreflightMode,
   protectedCleanupAssetFiles: string[],
@@ -281,8 +274,19 @@ async function executeTaskChain(
   sourceCorrection?: FeishuSourceCorrection
 ): Promise<ImageTaskState> {
   let current = task;
+  const sourceIdentity = { lockedBatchFingerprint: feishuBatchFingerprint, expectedRecordId, sourceCorrection };
   const markProgress = (): void => {
     onProgress?.(current);
+  };
+  const resolvePromptArtifact = (create: boolean) => {
+    if (!current.feishuProductRecord) throw new Error("Main-image prompts require the locked Feishu product record.");
+    return resolveFeishuImagePromptArtifact({
+      runtimeDir,
+      taskId: current.taskId,
+      batchFingerprint: feishuBatchFingerprint,
+      record: current.feishuProductRecord,
+      create
+    });
   };
   const allSteps = getPlannedSteps();
   const normalizedStartStep = normalizeAutoListingStep(startStep as any);
@@ -303,8 +307,7 @@ async function executeTaskChain(
       sourceImagePath: current.sourceImagePath,
       runtimeDir,
       taskId: current.taskId,
-      sourceCorrection,
-      lockedBatchFingerprint: feishuBatchFingerprint
+      ...sourceIdentity
     });
     current = {
       ...current,
@@ -358,7 +361,8 @@ async function executeTaskChain(
       runtimeDir,
       taskId: current.taskId,
       feishuProductDataFile,
-      sourceImagePath: current.sourceImagePath
+      sourceImagePath: current.sourceImagePath,
+      ...sourceIdentity
     });
     current = {
       ...current,
@@ -410,8 +414,7 @@ async function executeTaskChain(
         sourceImagePath: current.sourceImagePath,
         runtimeDir,
         taskId: current.taskId,
-        sourceCorrection,
-        lockedBatchFingerprint: feishuBatchFingerprint
+        ...sourceIdentity
       });
       current = {
         ...current,
@@ -438,217 +441,54 @@ async function executeTaskChain(
     }
 
     if (step === "poster_prompts_generated") {
-      if (!current.sellingPointArtifact?.sellingPointText) {
-        throw new Error("Poster prompt generation requires selling points.");
-      }
-      appendEvent(eventFile, createEvent("info", step, "Starting poster prompt generation.", current.taskId));
       assertNotPaused(pauseSignalFile, current.taskId, step);
-      const promptCount = getProductCategoryPlan(current.feishuProductRecord?.productCategory).promptCount;
-      const scenePlanArtifact = await generatePosterScenesWithLocalQwen({
-        webTeaching: !simulateOnly,
-        batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
-        runtimeDir,
-        taskId: current.taskId,
-        sellingPointText: current.sellingPointArtifact.sellingPointText,
-        userCognitionName: current.sellingPointArtifact.userCognitionName,
-        brandedGenericName: current.sellingPointArtifact.brandedGenericName,
-        genericName: current.feishuProductRecord?.genericName,
-        promptCount,
-        simulateOnly
-      });
-      scenePlanArtifact.wordFiles = writeScenePromptWordFiles({
-        mainImageWorkDir: path.join(runtimeDir, "tasks", current.taskId, "poster-word-files"),
-        sellingPointText: current.sellingPointArtifact.sellingPointText,
-        prompts: scenePlanArtifact.prompts,
-        promptCount
-      });
-      current = {
-        ...current,
-        status: step,
-        scenePlanArtifact,
-        lastUpdatedAt: new Date().toISOString(),
-        notes: [
-          ...current.notes,
-          `Local Qwen generated ${scenePlanArtifact.prompts.length} bounded scene paragraph(s).`,
-          `Scene prompt Word files generated: ${scenePlanArtifact.wordFiles?.length || 0}.`
-        ]
-      };
-      appendEvent(
-        eventFile,
-        createEvent(
-          "info",
-          step,
-          `Poster scenes ready: promptCount=${scenePlanArtifact.prompts.length}; wordFiles=${scenePlanArtifact.wordFiles?.length || 0}; model=${scenePlanArtifact.plannerModel || "unknown"}`,
-          current.taskId
-        )
-      );
+      const scenePlanArtifact = resolvePromptArtifact(true);
+      current = { ...current, status: step, scenePlanArtifact, lastUpdatedAt: new Date().toISOString() };
+      appendEvent(eventFile, createEvent("info", step, `Feishu main-image prompts ready: ${scenePlanArtifact.wordFiles.length}.`, current.taskId));
       markProgress();
       continue;
     }
 
     if (step === "main_images_generated") {
-      if (!current.sellingPointArtifact?.sellingPointText || !current.scenePlanArtifact?.prompts?.length) {
-        throw new Error("Main image generation requires selling points and poster prompts.");
+      if (!current.sellingPointArtifact?.sellingPointText) {
+        throw new Error("Main image generation requires approved Feishu copy.");
       }
       const productPlan = getProductCategoryPlan(current.feishuProductRecord?.productCategory);
-      try {
-        validateScenePlanArtifact({
-          prompts: current.scenePlanArtifact.prompts.slice(0, productPlan.promptCount),
-          promptCount: productPlan.promptCount,
-          plannerModel: current.scenePlanArtifact.plannerModel,
-          plannerVersion: current.scenePlanArtifact.plannerVersion,
-          sellingPointDigest: current.scenePlanArtifact.sellingPointDigest,
-          expectedSellingPointDigest: digestMainImagePromptSource(current.sellingPointArtifact.sellingPointText)
-        });
-      } catch (error) {
-        appendEvent(
-          eventFile,
-          createEvent(
-            "info",
-            "poster_prompts_generated",
-            `Saved local-Qwen scenes do not match current product; regenerating before image generation. ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            current.taskId
-          )
-        );
-        const regeneratedScenePlanArtifact = await generatePosterScenesWithLocalQwen({
-          webTeaching: !simulateOnly,
-          batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
-          runtimeDir,
-          taskId: current.taskId,
-          sellingPointText: current.sellingPointArtifact.sellingPointText,
-          userCognitionName: current.sellingPointArtifact.userCognitionName,
-          brandedGenericName: current.sellingPointArtifact.brandedGenericName,
-          genericName: current.feishuProductRecord?.genericName,
-          promptCount: productPlan.promptCount,
-          simulateOnly
-        });
-        regeneratedScenePlanArtifact.wordFiles = writeScenePromptWordFiles({
-          mainImageWorkDir: path.join(runtimeDir, "tasks", current.taskId, "poster-word-files"),
-          sellingPointText: current.sellingPointArtifact.sellingPointText,
-          prompts: regeneratedScenePlanArtifact.prompts,
-          promptCount: productPlan.promptCount
-        });
-        current = {
-          ...current,
-          status: "poster_prompts_generated",
-          scenePlanArtifact: regeneratedScenePlanArtifact,
-          lastUpdatedAt: new Date().toISOString(),
-          notes: [...current.notes, "Regenerated local-Qwen scenes after current-product validation rejected saved scenes."]
-        };
-        markProgress();
-      }
-      appendEvent(eventFile, createEvent("info", step, "Starting main image generation.", current.taskId));
+      const scenePlanArtifact = resolvePromptArtifact(false);
       assertNotPaused(pauseSignalFile, current.taskId, step);
-      let mainImageArtifact;
-      for (let sourceRevisionAttempt = 0; ; sourceRevisionAttempt += 1) {
-        const currentSellingPointText = current.sellingPointArtifact!.sellingPointText;
-        const currentSellingPointDigest = digestMainImagePromptSource(currentSellingPointText);
-        if (current.scenePlanArtifact?.sellingPointDigest !== currentSellingPointDigest) {
-          throw new Error("Local-Qwen scene-plan lineage does not match the current Feishu selling-point revision.");
-        }
-        try {
-          mainImageArtifact = await generateMainImageAssets({
-            runtimeDir,
-            taskId: current.taskId,
-            shopRootDir,
-            sourceImagePath: current.sourceImagePath,
-            sellingPointText: currentSellingPointText,
-            brandedGenericName: current.sellingPointArtifact!.brandedGenericName,
-            brand: current.feishuProductRecord?.brand || "",
-            wordFiles: current.scenePlanArtifact!.wordFiles || [],
-            scenePrompts: current.scenePlanArtifact!.prompts || [],
-            sceneCaseId: current.scenePlanArtifact!.caseId,
-            feishuPromptRevisionVerified: Boolean(
-              current.mainImagePromptRevisions?.length &&
-              current.mainImagePromptRevisions.at(-1)?.sellingPointDigest === currentSellingPointDigest
-            ),
-            imageGenerationProvider,
-            imageGenerationConfigFile,
-            mainImageExpectedCount,
-            mainImageCountStrategy,
-            promptCount: productPlan.promptCount,
-            shopCodes: productPlan.shopCodes,
-            imagesPerShop: productPlan.imagesPerShop,
-            feishuRecordId: current.feishuProductRecord?.recordId,
-            feishuBatchFingerprint,
-            paidImageSubmissionLedgerDir,
-            archiveMainImageDir,
-            enforceVisualQuality: true,
-            simulateOnly,
-            onProgress: (message) => {
-              appendEvent(eventFile, createEvent("info", step, message, current.taskId));
-              current = recordTaskProgress(current, step, message);
-              markProgress();
-            }
-          });
-          break;
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (!/feishu_source_reselection_required/.test(message) || sourceRevisionAttempt >= 4 || !current.feishuProductRecord) {
-            throw error;
-          }
-          const nextSellingPointText = selectNextFeishuMainImageSellingPointText({
-            headlineCandidateText: current.feishuProductRecord.mainImageHeadlineCandidateText,
-            subtitleCandidateText: current.feishuProductRecord.mainImageSubtitleCandidateText,
-            sellingPointCandidateText: current.feishuProductRecord.mainImageSellingPointCandidateText,
-            currentSellingPointText,
-            previouslyUsedSellingPointTexts: (current.mainImagePromptRevisions || []).flatMap((revision) => [
-              revision.previousSellingPointText,
-              revision.sellingPointText
-            ])
-          });
-          const revision = createMainImagePromptRevision({
-            previousSellingPointText: currentSellingPointText,
-            sellingPointText: nextSellingPointText
-          });
-          fs.writeFileSync(current.sellingPointArtifact!.rawFile, `${nextSellingPointText}\n`, "utf8");
-          const nextScenePlanArtifact = await generatePosterScenesWithLocalQwen({
-            webTeaching: !simulateOnly,
-            batch: feishuBatchFingerprint, record: current.feishuProductRecord?.recordId,
-            runtimeDir,
-            taskId: current.taskId,
-            sellingPointText: nextSellingPointText,
-            userCognitionName: current.sellingPointArtifact!.userCognitionName,
-            brandedGenericName: current.sellingPointArtifact!.brandedGenericName,
-            genericName: current.feishuProductRecord.genericName,
-            promptCount: productPlan.promptCount,
-            simulateOnly
-          });
-          nextScenePlanArtifact.wordFiles = writeScenePromptWordFiles({
-            mainImageWorkDir: path.join(runtimeDir, "tasks", current.taskId, "poster-word-files"),
-            sellingPointText: nextSellingPointText,
-            prompts: nextScenePlanArtifact.prompts,
-            promptCount: productPlan.promptCount
-          });
-          if (nextScenePlanArtifact.sellingPointDigest !== revision.sellingPointDigest) {
-            throw new Error("Regenerated local-Qwen scene plan did not bind to the new Feishu source revision.");
-          }
-          current = {
-            ...current,
-            sellingPointArtifact: {
-              ...current.sellingPointArtifact!,
-              sellingPointText: nextSellingPointText,
-              segments: nextSellingPointText.split("，").filter(Boolean),
-              capturedAt: revision.createdAt
-            },
-            feishuProductRecord: { ...current.feishuProductRecord, sellingPointText: nextSellingPointText },
-            scenePlanArtifact: nextScenePlanArtifact,
-            mainImagePromptRevisions: [...(current.mainImagePromptRevisions || []), revision],
-            lastUpdatedAt: new Date().toISOString(),
-            notes: [...current.notes, `Provider policy rejection replaced Feishu source selection and regenerated local-Qwen/Word artifacts as ${revision.revisionId}.`]
-          };
-          atomicWriteJson(path.join(runtimeDir, "tasks", current.taskId, "main-image-prompt-revisions.json"), current.mainImagePromptRevisions);
-          appendEvent(eventFile, createEvent("info", "poster_prompts_generated", `Regenerated local-Qwen scenes from Feishu source revision ${revision.revisionId}; stale scenes were not reused.`, current.taskId));
+      const mainImageArtifact = await generateMainImageAssets({
+        runtimeDir,
+        taskId: current.taskId,
+        shopRootDir,
+        sourceImagePath: current.sourceImagePath,
+        sellingPointText: current.sellingPointArtifact.sellingPointText,
+        brandedGenericName: current.sellingPointArtifact.brandedGenericName,
+        brand: current.feishuProductRecord?.brand || "",
+        wordFiles: scenePlanArtifact.wordFiles,
+        imageGenerationProvider,
+        imageGenerationConfigFile,
+        mainImageExpectedCount,
+        mainImageCountStrategy,
+        promptCount: productPlan.promptCount,
+        shopCodes: productPlan.shopCodes,
+        imagesPerShop: productPlan.imagesPerShop,
+        feishuRecordId: current.feishuProductRecord?.recordId,
+        feishuBatchFingerprint,
+        paidImageSubmissionLedgerDir,
+        archiveMainImageDir,
+        enforceVisualQuality: true,
+        simulateOnly,
+        onProgress: (message) => {
+          appendEvent(eventFile, createEvent("info", step, message, current.taskId));
+          current = recordTaskProgress(current, step, message);
           markProgress();
         }
-      }
-      if (!mainImageArtifact) throw new Error("Main image generation produced no artifact after prompt revision handling.");
+      });
       current = {
         ...current,
         status: step,
         mainImageArtifact,
+        scenePlanArtifact,
         lastUpdatedAt: new Date().toISOString(),
         notes: [...current.notes, `Main image generation produced ${mainImageArtifact.generatedFiles.length} file(s).`]
       };
@@ -874,13 +714,6 @@ async function executeTaskChain(
             markProgress();
           }
         });
-        if (repaired.artifact.sceneImageSet) {
-          for (const image of repaired.artifact.generatedFiles) {
-            // Hash the actual post-repair file. Missing or changed bytes must not get market credit.
-            try { image.publishImageDigest = sha256File(image.imageFile); }
-            catch { delete image.publishImageDigest; }
-          }
-        }
         current = {
           ...current,
           mainImageArtifact: repaired.artifact,
@@ -1048,8 +881,7 @@ async function executeTaskChain(
 export async function runAutoListingJob(jobFile: AutoListingJobFile): Promise<AutoListingRunResult> {
   assertRuleTextIntegrity();
   const resolved = resolveAutoListingJob(jobFile);
-  const run = () => runResolvedListing(resolved);
-  return resolved.input.simulateOnly ? run() : foreground(library, run);
+  return runResolvedListing(resolved);
 }
 
 async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListingJob>): Promise<AutoListingRunResult> {
@@ -1072,10 +904,16 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
   })) {
     throw new Error("Resume job batch or business-rule fingerprint is missing or does not match current rules.");
   }
-  commitMainImageCopySelectionsForBatch({
-    batchFingerprint: feishuBatchFingerprint,
-    records: lockedFeishuProductRecords
-  });
+  if (resolved.input.resumeSourceImagePath) {
+    const record = resolveLockedFeishuRecord(lockedFeishuProductRecords, resolved.input.resumeSourceImagePath);
+    assertResumeFeishuRecordId({
+      stateFile: resolved.stateFile,
+      resultFile: resolved.resultFile,
+      taskId: resolved.input.resumeTaskId,
+      sourceImagePath: resolved.input.resumeSourceImagePath,
+      expectedRecordId: record.recordId
+    });
+  }
   const discoveredImages =
     resolved.input.resumeSourceImagePath
       ? [resolved.input.resumeSourceImagePath]
@@ -1270,6 +1108,7 @@ async function runResolvedListing(resolved: ReturnType<typeof resolveAutoListing
           resolved.input.paidImageSubmissionLedgerDir,
           resolved.input.simulateOnly,
           feishuBatchFingerprint,
+          resolveLockedFeishuRecord(lockedFeishuProductRecords, task.sourceImagePath).recordId,
           resolved.input.resumeProductFolderNames,
           resolved.input.productListPreflightMode,
           protectedCleanupAssetFiles,

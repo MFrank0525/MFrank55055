@@ -1,12 +1,8 @@
-import { withSpecialist } from "../autolist/shop-study-store-action.js";
 import type { FeishuBitableAttachment, FeishuBitableConfig, FeishuProductRecord } from "./types.js";
 import type { FeishuBitableRecord } from "./client.js";
 import { normalizeProductCategory } from "../autolist/product-category.js";
 import { buildFeishuAttachmentIdentityDigest } from "../autolist/feishu-batch-rules.js";
-import {
-  selectRotatingMainImageCopy,
-  type MainImageCopyRecordHistory
-} from "../autolist/main-image-copy-rotation-rules.js";
+import { buildFeishuImagePrompts, validateFeishuImagePromptSource } from "../autolist/feishu-image-prompt-rules.js";
 
 type FeishuFieldKey = keyof FeishuBitableConfig["fieldMap"];
 
@@ -15,6 +11,7 @@ const FEISHU_FIELD_ALIASES: Record<FeishuFieldKey, string[]> = {
   genericName: ["通用名称", "商品通用名", "产品通用名", "通用名"],
   brand: ["品牌", "商品品牌", "产品品牌", "品牌名"],
   spu: ["SPU", "SPU编码", "SPU编号", "SPU信息", "spu"],
+  mainImageSceneCandidateText: ["主图场景"],
   mainImageHeadlineCandidateText: ["主图主标题"],
   mainImageSubtitleCandidateText: ["主图副标题"],
   mainImageSellingPointCandidateText: ["主图卖点"],
@@ -43,6 +40,7 @@ const COMMON_REQUIRED_FIELDS: FeishuFieldKey[] = [
   "genericName",
   "brand",
   "spu",
+  "mainImageSceneCandidateText",
   "mainImageHeadlineCandidateText",
   "mainImageSubtitleCandidateText",
   "mainImageSellingPointCandidateText",
@@ -56,8 +54,8 @@ const COMMON_REQUIRED_FIELDS: FeishuFieldKey[] = [
 ];
 
 const CATEGORY_REQUIRED_FIELDS: Record<ReturnType<typeof normalizeProductCategory>, FeishuFieldKey[]> = {
-  医疗器械: [...COMMON_REQUIRED_FIELDS.slice(0, 10), "titleSuffixText", "productPriceText", ...COMMON_REQUIRED_FIELDS.slice(10)],
-  非处方药: [...COMMON_REQUIRED_FIELDS.slice(0, 10), "titleSuffixText", "productPriceText", ...COMMON_REQUIRED_FIELDS.slice(10)],
+  医疗器械: [...COMMON_REQUIRED_FIELDS.slice(0, 11), "titleSuffixText", "productPriceText", ...COMMON_REQUIRED_FIELDS.slice(11)],
+  非处方药: [...COMMON_REQUIRED_FIELDS.slice(0, 11), "titleSuffixText", "productPriceText", ...COMMON_REQUIRED_FIELDS.slice(11)],
   保健食品: [
     ...COMMON_REQUIRED_FIELDS,
     "productPriceText",
@@ -93,6 +91,7 @@ function extractText(value: unknown): string {
   }
   if (typeof value === "object") {
     const object = value as Record<string, unknown>;
+    if (Array.isArray(object.value)) return object.value.map(extractText).filter(Boolean).join("\n");
     for (const key of ["text", "name", "title", "link", "url", "email", "phone"]) {
       if (typeof object[key] === "string" && object[key].trim()) {
         return object[key].trim();
@@ -234,14 +233,7 @@ export function sanitizeFeishuProductRecord(record: FeishuProductRecord): Feishu
 export function normalizeFeishuProductRecord(
   record: FeishuBitableRecord,
   config: FeishuBitableConfig,
-  options: {
-    study?: import("../autolist/shop-study-rules.js").Index;
-    selectionHistory?: MainImageCopyRecordHistory;
-    additionalPreviouslyUsedSellingPointTexts?: string[];
-    lockedMainImageCopyRecord?: Pick<FeishuProductRecord,
-      "sellingPointText" | "mainImageHeadlineCandidateText" |
-      "mainImageSubtitleCandidateText" | "mainImageSellingPointCandidateText">;
-  } = {}
+  lockedImageSource?: FeishuProductRecord
 ): FeishuProductRecord {
   const fields = record.fields;
   const fieldMap = resolveFeishuFieldMap(config.fieldMap, Object.keys(fields));
@@ -250,26 +242,16 @@ export function normalizeFeishuProductRecord(
     return fieldName ? fields[fieldName] : undefined;
   };
   const productCategoryText = extractText(field("productCategory"));
-  const mainImageHeadlineCandidateText = options.lockedMainImageCopyRecord?.mainImageHeadlineCandidateText || extractText(field("mainImageHeadlineCandidateText"));
-  const mainImageSubtitleCandidateText = options.lockedMainImageCopyRecord?.mainImageSubtitleCandidateText || extractText(field("mainImageSubtitleCandidateText"));
-  const mainImageSellingPointCandidateText = options.lockedMainImageCopyRecord?.mainImageSellingPointCandidateText || extractText(field("mainImageSellingPointCandidateText"));
-  let sellingPointText: string;
-  try {
-    sellingPointText = options.lockedMainImageCopyRecord?.sellingPointText || selectRotatingMainImageCopy({
-      recordId: record.recordId,
-      headlineCandidateText: mainImageHeadlineCandidateText,
-      subtitleCandidateText: mainImageSubtitleCandidateText,
-      sellingPointCandidateText: mainImageSellingPointCandidateText,
-      history: options.selectionHistory,
-      study: withSpecialist(options.study,extractText(field("userCognitionName")) || extractText(field("genericName"))),
-      product: extractText(field("userCognitionName")) || extractText(field("genericName")),
-      additionalPreviouslyUsedSellingPointTexts: options.additionalPreviouslyUsedSellingPointTexts
-    }).sellingPointText;
-  } catch (error) {
-    const name = extractText(field("userCognitionName")).replace(/\s+/g, " ").slice(0, 60);
-    const message = error instanceof Error && /^主图/.test(error.message) ? error.message : "主图文案格式不符合要求。";
-    throw new Error(`飞书预检失败：${name || "未命名商品"}（${record.recordId}）${message}`);
-  }
+  const imageSource = {
+    mainImageSceneCandidateText: lockedImageSource?.mainImageSceneCandidateText ??
+      extractText(field("mainImageSceneCandidateText")),
+    mainImageHeadlineCandidateText: lockedImageSource?.mainImageHeadlineCandidateText ?? extractText(field("mainImageHeadlineCandidateText")),
+    mainImageSubtitleCandidateText: lockedImageSource?.mainImageSubtitleCandidateText ?? extractText(field("mainImageSubtitleCandidateText")),
+    mainImageSellingPointCandidateText: lockedImageSource?.mainImageSellingPointCandidateText ?? extractText(field("mainImageSellingPointCandidateText"))
+  };
+  const sellingPointText = validateFeishuImagePromptSource(imageSource).length
+    ? ""
+    : buildFeishuImagePrompts(imageSource)[0].sellingPointText;
 
   return {
     recordId: record.recordId,
@@ -278,9 +260,7 @@ export function normalizeFeishuProductRecord(
     brand: extractText(field("brand")),
     spu: extractText(field("spu")),
     sellingPointText,
-    mainImageHeadlineCandidateText,
-    mainImageSubtitleCandidateText,
-    mainImageSellingPointCandidateText,
+    ...imageSource,
     titleKeywordText: extractText(field("titleKeywordText")),
     titleSuffixText: extractText(field("titleSuffixText")),
     productPriceText: extractText(field("productPriceText")),
@@ -336,7 +316,7 @@ export function validateFeishuProductRecord(record: FeishuProductRecord): string
       missing.push(key);
     }
   }
-  return missing;
+  return [...missing, ...validateFeishuImagePromptSource(record)];
 }
 
 function hasEmptyFeishuProductContent(record: FeishuProductRecord, includeCategory: boolean): boolean {
@@ -346,6 +326,7 @@ function hasEmptyFeishuProductContent(record: FeishuProductRecord, includeCatego
     !record.brand &&
     !record.spu &&
     !record.sellingPointText &&
+    !record.mainImageSceneCandidateText &&
     !record.mainImageHeadlineCandidateText &&
     !record.mainImageSubtitleCandidateText &&
     !record.mainImageSellingPointCandidateText &&

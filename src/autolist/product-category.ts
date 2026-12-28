@@ -1,3 +1,4 @@
+import { MAIN_IMAGE_PROMPT_COUNT } from "./feishu-image-prompt-rules.js";
 import path from "node:path";
 import {
   getOrderedShopCodes,
@@ -26,7 +27,7 @@ const CATEGORY_PLANS: Record<ProductCategory, ProductCategoryPlan> = {
   医疗器械: {
     category: "医疗器械",
     shopCodes: getOrderedShopCodes(),
-    promptCount: 5,
+    promptCount: MAIN_IMAGE_PROMPT_COUNT,
     titleCount: 20,
     imagesPerShop: 1,
     titleRule: "medical_device",
@@ -35,7 +36,7 @@ const CATEGORY_PLANS: Record<ProductCategory, ProductCategoryPlan> = {
   非处方药: {
     category: "非处方药",
     shopCodes: getOrderedShopCodes(5),
-    promptCount: 5,
+    promptCount: MAIN_IMAGE_PROMPT_COUNT,
     titleCount: 20,
     imagesPerShop: 4,
     titleRule: "otc_drug",
@@ -44,7 +45,7 @@ const CATEGORY_PLANS: Record<ProductCategory, ProductCategoryPlan> = {
   保健食品: {
     category: "保健食品",
     shopCodes: getOrderedShopCodes(),
-    promptCount: 5,
+    promptCount: MAIN_IMAGE_PROMPT_COUNT,
     titleCount: 20,
     imagesPerShop: 1,
     titleRule: "health_food",

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generateMainImageAssets, resolveOpenAiCompatibleGeneratedImageIndex } from "../dist/src/autolist/main-image-assets.js";
-import { writeScenePromptWordFiles } from "../dist/src/autolist/scene-word-docs.js";
+import { writeSimpleWordDocument } from "../dist/src/autolist/docx-lite.js";
 import { getProductCategoryPlan, getShopSpecs } from "../dist/src/autolist/product-category.js";
 
 const fixturePng = fs.readFileSync("input/fixed-main-images/辅助图02.png");
@@ -18,12 +18,20 @@ function prepareShopRoot(tmp) {
   return shopRoot;
 }
 
+function prepareWords(tmp) {
+  return Array.from({ length: 20 }, (_, index) => {
+    const file = path.join(tmp, `prompt-${index + 1}.docx`);
+    writeSimpleWordDocument(file, ["产品卖点", `场景${index + 1}，产品展示`]);
+    return file;
+  });
+}
+
 async function runSimulatedCategory(category) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `main-image-shop-${category}-`));
   const shopRoot = prepareShopRoot(tmp);
   const sourceImagePath = path.join(tmp, "source.png");
   fs.writeFileSync(sourceImagePath, "source-image", "utf8");
-  const wordFiles = Array.from({ length: 5 }, (_, index) => path.join(tmp, `prompt-${index + 1}.docx`));
+  const wordFiles = prepareWords(tmp);
   const plan = getProductCategoryPlan(category);
   return generateMainImageAssets({
     runtimeDir: path.join(tmp, "runtime"),
@@ -35,7 +43,7 @@ async function runSimulatedCategory(category) {
     wordFiles,
     imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: "",
-    mainImageExpectedCount: 4,
+    mainImageExpectedCount: 1,
     mainImageCountStrategy: "require_exact",
     promptCount: plan.promptCount,
     shopCodes: plan.shopCodes,
@@ -72,18 +80,7 @@ async function runRecoveredRawCategory(category) {
   const shopRoot = prepareShopRoot(tmp);
   const sourceImagePath = path.join(tmp, "source.png");
   fs.writeFileSync(sourceImagePath, fixturePng);
-  const wordFiles = writeScenePromptWordFiles({
-    mainImageWorkDir: path.join(tmp, "words"),
-    sellingPointText: "产品卖点",
-    prompts: [
-      "地点类别：beach。场景一,产品展示",
-      "地点类别：mountain。场景二,产品展示",
-      "地点类别：city-street。场景三,产品展示",
-      "地点类别：vehicle。场景四,产品展示",
-      "地点类别：park-camping。场景五,产品展示"
-    ],
-    promptCount: 5
-  });
+  const wordFiles = prepareWords(tmp);
   const configFile = path.join(tmp, "image-generation.config.json");
   fs.writeFileSync(
     configFile,
@@ -109,10 +106,10 @@ async function runRecoveredRawCategory(category) {
     }) + "\n",
     "utf8"
   );
-  for (let promptIndex = 1; promptIndex <= 5; promptIndex += 1) {
+  for (let promptIndex = 1; promptIndex <= 20; promptIndex += 1) {
     const rawDir = path.join(currentTaskDir, `main-image-${String(promptIndex).padStart(2, "0")}`, "openai-compatible", "raw");
     fs.mkdirSync(rawDir, { recursive: true });
-    for (let imageIndex = 1; imageIndex <= 4; imageIndex += 1) {
+    for (let imageIndex = 1; imageIndex <= 1; imageIndex += 1) {
       fs.writeFileSync(path.join(rawDir, `generated-${String(imageIndex).padStart(2, "0")}.png`), fixturePng);
     }
   }
@@ -131,7 +128,7 @@ async function runRecoveredRawCategory(category) {
     wordFiles,
     imageGenerationProvider: "openai-compatible",
     imageGenerationConfigFile: configFile,
-    mainImageExpectedCount: 4,
+    mainImageExpectedCount: 1,
     mainImageCountStrategy: "require_exact",
     promptCount: plan.promptCount,
     shopCodes: plan.shopCodes,

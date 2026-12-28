@@ -1,3 +1,4 @@
+import { MAIN_IMAGES_PER_PROMPT } from "../autolist/feishu-image-prompt-rules.js";
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDecodedImageFile } from "../utils/image-integrity.js";
@@ -243,7 +244,7 @@ function resolveFromJob(jobFile: string): {
     processedImageManifest: path.resolve(job.input.processedImageManifest || "data/auto-listing/processed-images.json"),
     runtimeRootDir: path.resolve(job.input.runtimeRootDir || "data/auto-listing/runs"),
     paidImageSubmissionLedgerDir: path.resolve(job.input.paidImageSubmissionLedgerDir || "data/auto-listing/paid-image-submissions"),
-    mainImageExpectedCount: job.input.mainImageExpectedCount ?? 4,
+    mainImageExpectedCount: job.input.mainImageExpectedCount ?? MAIN_IMAGES_PER_PROMPT,
     simulateOnly: job.input.simulateOnly ?? true
   };
 }
@@ -661,7 +662,7 @@ async function main(): Promise<void> {
     }),
     titleRuleText: fs.readFileSync("docs/auto-listing/steps/05-title-generation.md", "utf8"),
     shopRuleText: fs.readFileSync("docs/auto-listing/steps/09-shop-distribution.md", "utf8"),
-    promptRuleText: fs.readFileSync("docs/auto-listing/steps/02-local-qwen-scenes.md", "utf8"),
+    promptRuleText: fs.readFileSync("docs/auto-listing/steps/02-feishu-image-prompts.md", "utf8"),
     imageRuleText: fs.readFileSync("docs/auto-listing/steps/03-main-image-generation.md", "utf8"),
     stabilityRuleText: fs.readFileSync("docs/auto-listing/stability-checklist.md", "utf8"),
     imageWaitCeilingMs: imageServiceWaitCeilingMs,

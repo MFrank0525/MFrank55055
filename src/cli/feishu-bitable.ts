@@ -1,4 +1,3 @@
-import { loadIndex } from "../autolist/shop-study-store-action.js";
 import fs from "node:fs";
 import { atomicWriteJson } from "../utils/atomic-file.js";
 import path from "node:path";
@@ -8,10 +7,6 @@ import {
   OBSOLETE_MAIN_IMAGE_FIELD_NAMES,
   resolveManagedProductTables
 } from "../autolist/feishu-table-schema-rules.js";
-import {
-  DEFAULT_MAIN_IMAGE_COPY_SELECTION_HISTORY_FILE,
-  loadMainImageCopySelectionHistory
-} from "../autolist/main-image-copy-selection-history.js";
 import { loadFeishuProductRecords } from "../autolist/feishu-products.js";
 import { assertFeishuAuthConfigReady, getTenantAccessToken } from "../feishu/auth.js";
 import { downloadFeishuProductAssets } from "../feishu/assets.js";
@@ -193,7 +188,6 @@ async function main(): Promise<void> {
     }
   };
   const rawRecords = await searchBitableRecords(queryConfig, token, args.limit);
-  const selectionHistory = loadMainImageCopySelectionHistory(DEFAULT_MAIN_IMAGE_COPY_SELECTION_HISTORY_FILE);
   const canonicalCacheFile = path.resolve("data/feishu/products.json");
   let canonicalRecords: ReturnType<typeof loadFeishuProductRecords> = [];
   if (fs.existsSync(canonicalCacheFile)) {
@@ -204,25 +198,16 @@ async function main(): Promise<void> {
     }
   }
   const canonicalByRecordId = new Map(canonicalRecords.map((record) => [record.recordId, record]));
-  const selectedThisRefresh: string[] = [];
-  const study = args.preserveMainImageCopy ? undefined : loadIndex();
-  const allRecords = rawRecords.map((record) => {
-    const canonical = canonicalByRecordId.get(record.recordId);
-    const normalized = normalizeFeishuProductRecord(record, config, {
-      study,
-      selectionHistory: selectionHistory.records[record.recordId],
-      additionalPreviouslyUsedSellingPointTexts: [
-        ...selectedThisRefresh,
-        ...(canonical?.sellingPointText ? [canonical.sellingPointText] : [])
-      ],
-      lockedMainImageCopyRecord: args.preserveMainImageCopy ? canonical : undefined
-    });
-    selectedThisRefresh.push(normalized.sellingPointText);
-    return normalized;
-  });
+  const allRecords = rawRecords.map((record) => normalizeFeishuProductRecord(
+    record, config, args.preserveMainImageCopy ? canonicalByRecordId.get(record.recordId) : undefined
+  ));
   const records = allRecords.filter((record) => !isEmptyFeishuProductRecord(record));
   const invalidRecords = records
-    .map((record) => ({ recordId: record.recordId, missing: validateFeishuProductRecord(record) }))
+    .map((record) => ({
+      recordId: record.recordId,
+      productName: record.userCognitionName,
+      missing: validateFeishuProductRecord(record)
+    }))
     .filter((item) => item.missing.length > 0);
 
   const sanitizedRecords = records.map((record) => sanitizeFeishuProductRecord(record));
@@ -243,7 +228,7 @@ async function main(): Promise<void> {
       // Never replace a previously locked batch with an invalid refresh.
       const problems = [
         ...missingMappedFields.map(field => "缺少表头 " + field),
-        ...invalidRecords.map(row => row.recordId + " 缺少 " + row.missing.join("、"))
+        ...invalidRecords.map(row => `${row.productName || "未命名商品"}（${row.recordId}）缺少 ${row.missing.join("、")}`)
       ];
       throw new Error("飞书预检失败：" + problems.slice(0, 3).join("；"));
     }

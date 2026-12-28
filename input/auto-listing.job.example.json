@@ -10,7 +10,7 @@
     "shopRootDir": "./input/auto-listing/shops",
     "imageGenerationProvider": "openai-compatible",
     "imageGenerationConfigFile": "./input/image-generation.config.json",
-    "mainImageExpectedCount": 4,
+    "mainImageExpectedCount": 1,
     "mainImageCountStrategy": "require_exact",
     "runtimeRootDir": "./data/auto-listing/runs",
     "processedImageManifest": "./data/auto-listing/processed-images.json",
