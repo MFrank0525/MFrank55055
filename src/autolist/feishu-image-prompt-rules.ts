@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import type { FeishuProductRecord } from "../feishu/types.js";
 import {
   FIXED_AUTHENTICITY_COPY,
@@ -74,14 +75,33 @@ class CopyPool {
   }
 }
 
-export function buildFeishuImagePrompts(source: PromptSource): FeishuImagePrompt[] {
+function orderCandidates(values: string[], seed: string | null, field: string): string[] {
+  // Existing locked plans have no seed and must continue with their original order.
+  if (seed === null) return values;
+  return values
+    .map((value) => ({
+      value,
+      rank: createHash("sha256").update(JSON.stringify([seed, field, value])).digest("hex")
+    }))
+    .sort((left, right) => left.rank.localeCompare(right.rank))
+    .map(({ value }) => value);
+}
+
+export function createFeishuImageSelectionSeed(): string {
+  return randomBytes(16).toString("hex");
+}
+
+export function buildFeishuImagePrompts(
+  source: PromptSource,
+  selectionSeed: string | null = createFeishuImageSelectionSeed()
+): FeishuImagePrompt[] {
   const errors = validateFeishuImagePromptSource(source);
   if (errors.length) throw new Error(errors.join("；"));
 
   const candidates = copyCandidates(source);
-  const headlines = new CopyPool(candidates.headlines);
-  const subtitles = new CopyPool(candidates.subtitles);
-  const sellingPoints = new CopyPool(candidates.sellingPoints);
+  const headlines = new CopyPool(orderCandidates(candidates.headlines, selectionSeed, "headline"));
+  const subtitles = new CopyPool(orderCandidates(candidates.subtitles, selectionSeed, "subtitle"));
+  const sellingPoints = new CopyPool(orderCandidates(candidates.sellingPoints, selectionSeed, "selling-point"));
   const usedCombinations = new Set<string>();
 
   function* combinations() {
@@ -95,7 +115,8 @@ export function buildFeishuImagePrompts(source: PromptSource): FeishuImagePrompt
     }
   }
 
-  return sceneCandidates(source.mainImageSceneCandidateText).slice(0, MAIN_IMAGE_PROMPT_COUNT)
+  return orderCandidates(sceneCandidates(source.mainImageSceneCandidateText), selectionSeed, "scene")
+    .slice(0, MAIN_IMAGE_PROMPT_COUNT)
     .map((scenePrompt) => {
       let best = combinations().next().value;
       for (const candidate of combinations()) {

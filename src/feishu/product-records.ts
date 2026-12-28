@@ -251,7 +251,7 @@ export function normalizeFeishuProductRecord(
   };
   const sellingPointText = validateFeishuImagePromptSource(imageSource).length
     ? ""
-    : buildFeishuImagePrompts(imageSource)[0].sellingPointText;
+    : buildFeishuImagePrompts(imageSource, record.recordId)[0].sellingPointText;
 
   return {
     recordId: record.recordId,
